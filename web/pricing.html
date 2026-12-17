@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>模型价格 · 模型网关</title>
+<style>
+  :root{--bg:#f4f5f7;--bg2:#fff;--card:#fff;--card2:#f6f7f9;--line:#e7e9ee;
+    --ink:#15181d;--sub:#5c6573;--dim:#98a1b0;--brand:#16a34a;--ok:#16a34a;--warn:#d97706}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-size:14px;line-height:1.6}
+  a{color:inherit;text-decoration:none}
+  .topbar{height:58px;background:var(--bg2);border-bottom:1px solid var(--line);display:flex;align-items:center;padding:0 28px;position:sticky;top:0;z-index:20;gap:26px}
+  .logo{font-weight:800;font-size:18px;display:flex;gap:9px;align-items:center}
+  .logo .d{width:28px;height:28px;border-radius:8px;background:var(--brand);color:#fff;display:flex;align-items:center;justify-content:center;font-size:14px}
+  .nav{display:flex;gap:22px;font-size:13.5px;color:var(--sub)}
+  .nav a.on{color:var(--ink);font-weight:700}
+  .right{margin-left:auto;display:flex;gap:10px;align-items:center}
+  .btn{padding:8px 16px;border-radius:8px;border:1px solid var(--line);background:#fff;cursor:pointer;font:inherit;font-weight:600;font-size:13px}
+  .btn.p{background:#111;color:#fff;border-color:#111}
+  .wrap{max-width:1180px;margin:0 auto;padding:44px 24px 70px}
+  .hero{text-align:center;margin-bottom:32px}
+  .hero .tag{display:inline-block;padding:5px 14px;border-radius:99px;background:#eafaf0;color:var(--brand);font-size:12px;font-weight:700;margin-bottom:14px}
+  .hero h1{font-size:38px;margin:0 0 12px;letter-spacing:-.8px}
+  .hero h1 em{font-style:normal;color:var(--brand)}
+  .hero p{color:var(--sub);font-size:15px;margin:0}
+  .stats{display:flex;gap:14px;justify-content:center;margin:24px 0 0;flex-wrap:wrap}
+  .stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 22px;text-align:center}
+  .stat b{font-size:22px;display:block;color:var(--brand)}
+  .stat span{font-size:12px;color:var(--dim)}
+  .tabs{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px}
+  .tab{padding:9px 16px;border:1px solid var(--line);border-radius:9px;background:#fff;cursor:pointer;font-size:13px;color:var(--sub)}
+  .tab.on{border-color:var(--brand);color:var(--brand);background:#f0fdf4;font-weight:700}
+  .tab i{font-style:normal;font-size:11.5px;color:var(--dim);margin-left:6px}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:22px;margin-bottom:18px}
+  .panel h2{margin:0 0 4px;font-size:18px}
+  .panel .desc{color:var(--sub);font-size:13px;margin:0 0 8px}
+  .panel .ep{color:var(--dim);font-size:12px;font-family:Consolas,monospace;margin-bottom:16px}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line)}
+  th{color:var(--sub);font-size:12px;background:#f8f9fb;font-weight:600}
+  tr:last-child td{border-bottom:none}
+  .mono{font-family:Consolas,monospace}
+  .old{color:var(--dim);text-decoration:line-through}
+  .new{color:var(--brand);font-weight:700}
+  .note{background:#fffbeb;border:1px solid #fde68a;color:#92400e;border-radius:10px;padding:12px 16px;font-size:12.5px;margin-bottom:22px}
+  .faq h3{font-size:14.5px;margin:16px 0 6px}
+  .faq p{color:var(--sub);font-size:13px;margin:0}
+  footer{text-align:center;color:var(--dim);font-size:12px;padding:26px}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <a href="/" class="logo"><span class="d">⚡</span>模型网关</a>
+  <nav class="nav">
+    <a href="/">首页</a><a href="/pricing" class="on">模型价格</a>
+    <a href="/docs">帮助文档</a><a href="/speedtest">线路测速</a>
+  </nav>
+  <div class="right"><a class="btn" href="/login">登录 / 注册</a></div>
+</div>
+<div class="wrap">
+  <div class="hero">
+    <span class="tag">按量计费 · 最低 3.5% 官方价</span>
+    <h1>一个 Key，<em>省最多 96%</em></h1>
+    <p>OpenAI / Claude / Gemini 兼容接口，按 输入 / 缓存 / 输出 分项计价，换 Base URL 即用。</p>
+    <div class="stats">
+      <div class="stat"><b>7</b><span>模型分组</span></div>
+      <div class="stat"><b id="sModels">—</b><span>可用模型</span></div>
+      <div class="stat"><b>3.5%</b><span>最低价格</span></div>
+      <div class="stat"><b>4 种</b><span>API 协议</span></div>
+    </div>
+  </div>
+  <div class="note">⚠️ 本站为可运行原型：价格为参考结构（部分来自真实页面抓取），模型调用默认走本地模拟。配好上游 Key 后自动切真实计费。</div>
+  <div class="tabs" id="tabs"></div>
+  <div id="panels"></div>
+  <div class="panel faq">
+    <h2>计费说明</h2>
+    <h3>怎么算钱？</h3>
+    <p>每次请求按 Input（扣掉缓存命中部分）、Cache read、Cache write、Output 四项分别乘以单价，合计后乘以分组折扣。余额不足返回 402。</p>
+    <h3>缓存为什么更便宜？</h3>
+    <p>缓存命中的输入按约 10% 的输入价计费，多轮对话会自动命中缓存，成本显著下降。</p>
+    <h3>一个 Key 能调哪些模型？</h3>
+    <p>Key 绑定分组，只能调用所属分组内的模型；也可以在创建 Key 时进一步限制具体模型、IP、消费封顶和过期时间。</p>
+  </div>
+</div>
+<footer>模型网关 · 原型演示 ｜ 数据为展示用途，不构成商业报价</footer>
+<script>
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let G=[],cur=0;
+function render(){
+  document.getElementById('sModels').textContent=G.reduce((a,g)=>a+g.models.length,0);
+  document.getElementById('tabs').innerHTML=G.map((g,i)=>`<button class="tab ${i===cur?'on':''}" onclick="pick(${i})">${esc(g.name)}<i>${(g.pct*100).toFixed(1)}%</i></button>`).join('');
+  document.getElementById('panels').innerHTML=G.map((g,i)=>{
+    if(i!==cur)return '';
+    return `<div class="panel"><h2>${esc(g.name)} <span style="font-size:13px;color:var(--brand)">${(g.pct*100).toFixed(1)}% of list price</span></h2>
+      <p class="desc">${esc(g.desc)}</p><p class="ep">接口 ${esc(g.endpoints)} · 单位 元 / 百万 token</p>
+      <table><thead><tr><th>模型</th><th>输入 官方 / 本站</th><th>缓存读 官方 / 本站</th><th>输出 官方 / 本站</th></tr></thead><tbody>
+      ${g.models.map(m=>`<tr><td class="mono"><b>${esc(m.id)}</b></td>
+        <td><span class="old">¥${m.list_in}</span> / <span class="new">¥${m.price_in}</span></td>
+        <td><span class="old">¥${m.list_cache}</span> / <span class="new">¥${m.price_cache}</span></td>
+        <td><span class="old">¥${m.list_out}</span> / <span class="new">¥${m.price_out}</span></td></tr>`).join('')}
+      </tbody></table></div>`;
+  }).join('');
+}
+function pick(i){cur=i;render();window.scrollTo({top:260,behavior:'smooth'});}
+fetch('/api/pricing').then(r=>r.json()).then(d=>{G=d.groups||[];render();}).catch(e=>{
+  document.getElementById('panels').innerHTML='<div class="panel">价格数据加载失败：'+esc(e)+'</div>';
+});
+</script>
+</body></html>
