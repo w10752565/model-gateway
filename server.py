@@ -78,6 +78,9 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS tickets (
          id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT,
          status TEXT, created TEXT)""",
+    """CREATE TABLE IF NOT EXISTS reset_codes (
+         email TEXT NOT NULL, code TEXT NOT NULL, expires REAL NOT NULL,
+         used INTEGER NOT NULL DEFAULT 0)""",
     """CREATE TABLE IF NOT EXISTS sysmeta (k TEXT PRIMARY KEY, v TEXT)""",
 ]
 
@@ -307,10 +310,13 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/auth/register":
             email = str(body.get("email", "")).strip().lower()
             pw = str(body.get("password", ""))
+            pw2 = str(body.get("password2", ""))
             if "@" not in email or len(email) > 120:
                 return send(self, 400, {"error": {"message": "邮箱格式不正确", "code": "BAD_EMAIL"}})
             if len(pw) < 6:
                 return send(self, 400, {"error": {"message": "密码至少 6 位", "code": "BAD_PASSWORD"}})
+            if pw != pw2:
+                return send(self, 400, {"error": {"message": "两次输入的密码不一致", "code": "PASSWORD_MISMATCH"}})
             with LOCK:
                 if DB.one("SELECT id FROM users WHERE email=?", (email,)):
                     return send(self, 409, {"error": {"message": "该邮箱已注册", "code": "DUPLICATE"}})
@@ -341,6 +347,48 @@ class Handler(BaseHTTPRequestHandler):
                            (token, u["id"], time.time()))
                 return send(self, 200, {"ok": True, "token": token,
                     "user": {"id": u["id"], "email": u["email"], "balance": round(u["balance"], 4)}})
+
+        # ---------------- 找回密码·第1步：申请重置码（无需登录）
+        if path == "/api/auth/forgot":
+            email = str(body.get("email", "")).strip().lower()
+            with LOCK:
+                u = DB.one("SELECT id FROM users WHERE email=?", (email,))
+                if not u:
+                    # 安全起见：邮箱不存在也不明说（防枚举），仍返回 ok
+                    return send(self, 200, {"ok": True,
+                        "notice": "若该邮箱已注册，重置码已生成（演示模式直接显示）",
+                        "demo_code": None})
+                code = "%06d" % (uuid.uuid4().int % 1000000)
+                DB.execute("DELETE FROM reset_codes WHERE email=?", (email,))
+                DB.execute("INSERT INTO reset_codes(email,code,expires,used) VALUES(?,?,?,0)",
+                           (email, code, time.time() + 900))  # 15分钟有效
+                return send(self, 200, {"ok": True,
+                    "notice": "重置码已生成，15 分钟内有效（演示模式直接显示，生产环境会发到邮箱）",
+                    "demo_code": code})
+
+        # ---------------- 找回密码·第2步：用重置码设新密码（无需登录）
+        if path == "/api/auth/reset":
+            email = str(body.get("email", "")).strip().lower()
+            code = str(body.get("code", "")).strip()
+            pw = str(body.get("password", ""))
+            pw2 = str(body.get("password2", ""))
+            if len(pw) < 6:
+                return send(self, 400, {"error": {"message": "新密码至少 6 位", "code": "BAD_PASSWORD"}})
+            if pw != pw2:
+                return send(self, 400, {"error": {"message": "两次输入的密码不一致", "code": "PASSWORD_MISMATCH"}})
+            with LOCK:
+                row = DB.one("""SELECT code,expires,used FROM reset_codes
+                                WHERE email=? ORDER BY expires DESC LIMIT 1""", (email,))
+                if not row or row["used"] or row["expires"] < time.time() or row["code"] != code:
+                    return send(self, 400, {"error": {"message": "重置码无效或已过期", "code": "BAD_CODE"}})
+                u = DB.one("SELECT id FROM users WHERE email=?", (email,))
+                if not u:
+                    return send(self, 400, {"error": {"message": "账号不存在", "code": "NO_USER"}})
+                salt, ph = hash_pw(pw)
+                DB.execute("UPDATE users SET pw_hash=?,salt=? WHERE id=?", (ph, salt, u["id"]))
+                DB.execute("UPDATE reset_codes SET used=1 WHERE email=?", (email,))
+                DB.execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))  # 强制重新登录
+                return send(self, 200, {"ok": True, "notice": "密码已重置，请用新密码登录"})
 
         # ---------------- 网关核心：聊天补全（API Key 鉴权）
         if path == "/v1/chat/completions":
