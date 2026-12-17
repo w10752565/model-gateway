@@ -1,0 +1,18 @@
+# Render Blueprint —— 一键部署 AI 模型聚合网关原型
+# 用法：把本项目推到 GitHub → Render 控制台 New > Blueprint → 选这个仓库 → 自动读取本文件并部署
+# 官方文档：https://docs.render.com/blueprints
+
+services:
+  - type: web
+    name: model-gateway
+    runtime: python
+    plan: free                 # 免费套餐 750 小时/月
+    region: singapore          # 亚洲节点，国内访问相对快（可选 oregon/frankfurt）
+    buildCommand: "pip install -r requirements.txt"
+    startCommand: "python server.py"
+    envVars:
+      - key: RENDER
+        value: "1"             # 触发 server.py 绑定 0.0.0.0
+      - key: PYTHONUNBUFFERED
+        value: "1"
+    healthCheckPath: /health
