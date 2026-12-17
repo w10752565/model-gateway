@@ -89,7 +89,7 @@
       <div class="field"><label>注册邮箱</label><input type="email" id="forgotEmail" placeholder="you@example.com"></div>
       <button class="btn btn-primary" id="forgotSendBtn" onclick="doForgotSend()">获取重置码</button>
       <div id="codeArea" style="display:none">
-        <div class="code-box"><div class="code" id="showCode">------</div>
+        <div class="code-box" id="codeBox"><div class="code" id="showCode">------</div>
           <div class="hint">演示模式：重置码直接显示（生产环境会发到你的邮箱）· 15 分钟内有效</div></div>
         <div class="field"><label>输入重置码</label><input type="text" id="resetCode" placeholder="6 位数字" maxlength="6"></div>
         <div class="field"><label>新密码</label><input type="password" id="resetPw" placeholder="至少 6 位" autocomplete="new-password"></div>
@@ -163,11 +163,22 @@ async function doForgotSend(){
   const {ok,data}=await post('/api/auth/forgot',{email});
   btn.disabled=false;
   if(!ok){setMsg(data.error?.message||'获取失败','err');return;}
-  if(!data.demo_code){setMsg(data.notice||'若邮箱已注册，请查收重置邮件','ok');return;}
+  // 情况A：验证码已发到邮箱——不显示码，提示查收
+  if(data.email_sent){
+    document.getElementById('codeArea').style.display='';
+    document.getElementById('codeBox').style.display='none';
+    document.getElementById('forgotStep').textContent='第 2 步 / 共 2 步：查收邮箱，输入验证码 + 新密码';
+    setMsg(data.notice||'验证码已发送到邮箱，请查收','ok');
+    return;
+  }
+  // 情况B：邮箱不存在（防枚举，同样提示）——不显示码
+  if(!data.demo_code){setMsg(data.notice||'若邮箱已注册，验证码已发送，请查收','ok');return;}
+  // 情况C：演示模式（未配置邮件）——直接显示码
+  document.getElementById('codeBox').style.display='';
   document.getElementById('showCode').textContent=data.demo_code;
   document.getElementById('codeArea').style.display='';
   document.getElementById('forgotStep').textContent='第 2 步 / 共 2 步：输入重置码 + 新密码';
-  setMsg('重置码已生成，请在下方输入','ok');
+  setMsg(data.notice||'重置码已生成，请在下方输入','ok');
 }
 async function doReset(){
   const email=document.getElementById('forgotEmail').value.trim();
