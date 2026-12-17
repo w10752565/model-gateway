@@ -76,7 +76,8 @@
 
     <!-- 注册模式 -->
     <div id="paneReg" style="display:none">
-      <div class="bonus">🎁 新用户注册即送 ¥88.00 体验金，够跑通一次完整调用</div>
+      <div class="bonus" id="regBonus">🎁 新用户注册即送 ¥88.00 体验金，够跑通一次完整调用</div>
+      <div class="bonus" id="inviteNote" style="display:none;border-color:rgba(79,124,255,.4);color:#8ea8ff;background:rgba(79,124,255,.1)"></div>
       <div class="field"><label>邮箱</label><input type="email" id="regEmail" placeholder="you@example.com" autocomplete="email"></div>
       <div class="field"><label>密码</label><input type="password" id="regPw" placeholder="至少 6 位" autocomplete="new-password"></div>
       <div class="field"><label>确认密码</label><input type="password" id="regPw2" placeholder="再输入一次密码" autocomplete="new-password"></div>
@@ -105,6 +106,23 @@
 </div>
 <script>
 let mode='login';
+// 邀请 / 推广归因参数（注册时随请求提交，一经注册锁定）
+const QS=new URLSearchParams(location.search);
+const INVITE=(QS.get('invite')||'').trim();
+const REF=(QS.get('ref')||'').trim();
+function applyEntryParams(){
+  if(INVITE||REF){
+    switchMode('reg');
+    const box=document.getElementById('inviteNote');
+    box.style.display='block';
+    if(INVITE){
+      box.textContent='团队邀请：注册后成为子账户，由主账号统一付费；不能充值 / 买套餐 / 兑换 / 参与推广';
+      document.getElementById('regBonus').textContent='子账户不赠送体验金 / 体验券';
+    }else{
+      box.textContent='推广注册：你通过推广码 '+REF+' 的邀请链接注册';
+    }
+  }
+}
 function setMsg(t,c){const e=document.getElementById('msg');e.textContent=t;e.className='msg '+(c||'');}
 function switchMode(m){
   mode=m;setMsg('','');
@@ -150,7 +168,10 @@ async function doRegister(){
   if(password.length<6){setMsg('密码至少 6 位','err');return;}
   if(password!==password2){setMsg('两次输入的密码不一致','err');return;}
   setMsg('注册中…','');
-  const {ok,data}=await post('/api/auth/register',{email,password,password2});
+  const payload={email,password,password2};
+  if(INVITE) payload.invite=INVITE;
+  else if(REF) payload.ref=REF;
+  const {ok,data}=await post('/api/auth/register',payload);
   if(!ok){setMsg(data.error?.message||'注册失败','err');return;}
   localStorage.setItem('gw_token',data.token);
   if(data.user)localStorage.setItem('gw_user',JSON.stringify(data.user));
@@ -202,7 +223,8 @@ document.addEventListener('keydown',e=>{
   else if(mode==='forgot'&&document.getElementById('codeArea').style.display!=='none')doReset();
   else if(mode==='forgot')doForgotSend();
 });
-if(localStorage.getItem('gw_token'))location.href='/console';
+if(INVITE||REF) applyEntryParams();
+if(localStorage.getItem('gw_token')&&!INVITE&&!REF)location.href='/console';
 </script>
 </body>
 </html>
