@@ -26,7 +26,9 @@ LOCAL_DB = os.path.join(BASE, "data", "gateway.db")
 CONFIG_FILE = os.path.join(BASE, "db_config.json")
 TABLES = ["users", "sessions", "api_keys", "usage", "tickets", "ticket_messages", "reset_codes", "sysmeta",
           "groups", "models", "plans", "orders", "invoices", "sub_invites", "commissions",
-          "payouts", "redeem_codes", "redeem_logs", "checkins"]
+          "payouts", "redeem_codes", "redeem_logs", "checkins",
+          "inbox", "captchas", "notify_prefs",
+          "channel_routes", "upstreams", "key_pools", "receivables", "credit_grants", "rmb_wallet", "ops_records"]
 
 
 def get_dsn(force_sqlite=False):

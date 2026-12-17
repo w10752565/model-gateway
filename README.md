@@ -46,6 +46,12 @@ AI 模型聚合网关 · 用户体系版  （本地）
 
 > 本地想测持久 Postgres：设 `DATABASE_URL=postgresql://...` 环境变量再启动即可自动切换（需先 `pip install -r requirements.txt`）。
 
+### ✅ 线上持久库已接线（2026-12-17）
+- Neon 免费项目 `model-gateway`（Singapore，PostgreSQL 18），专用角色 `gw_app`，连接串已配置为 Render 服务 `huige-model-gateway` 的环境变量 `DATABASE_URL`（**密码只存 Render，不入库、不进文档**）。
+- 线上 `/health` 返回 `mode: postgres`；注册 / 建 Key / 调用扣费 / 用户隔离 / 数据看板指标全部实测通过；Render 重启后账号、余额、Key、用量均保留。
+- 线上版本 commit `804198a6`（P0+P1+P2+数据看板 + 并发竞态修复）；本地对应 `c3d0604`（同一改动，hash 不同源于网页提交与 git 提交元数据差异）。
+- 注意：GitHub 网页上传会把多文件拍平到根目录，`web/console.html` / `web/login.html` 要用网页编辑器按路径单独修正；已校验线上实际读取 `web/` 子目录。
+
 > 换端口：设环境变量 `PORT`，例如 `set PORT=9000 && python server.py`（Windows cmd）。
 
 ## 二、能干什么（对应手册章节）
@@ -223,4 +229,19 @@ https://model-gateway.onrender.com
   - 「模型价目 + 快速开始 curl」移到新页「模型与接入」；「我的卡 / 券」移到「钱包总览」。
 - **自测**：新增 `test_dash.py`（61 项：看板指标/画像/排名/缓存价值/子账户口径/页面元素），三套合计 **PASS 256 / FAIL 0**；另用本机 Chrome 真实浏览器（CDP）登录演示账号，逐项点击 9 个菜单 + 「查看错误日志」「补充额度」，展开错误明细，无 JS 错误；1440 宽整页截图见仓库上级目录 `控制台数据看板_验收截图.png`。
 - 原型说明：模型仍为模拟、支付仍为模拟；未推送未部署。
+
+---
+
+## 十一、P3-P7 全量补齐（2026-12-17）
+
+> 依据 REA 对 heyroute.ai 的静态 bundle 逆向（74 路由 / 27 API / 7 分组），把之前缺失的功能补齐。分析报告：`E:/API网站/HeyRoute_REA深度分析报告_v1.0.md`
+
+- **P3 多协议**：`/v1/responses`、`/v1/messages`(+count_tokens)、`/v1beta/models/{m}:generateContent`、`/v1/images/*`、`/v1/videos/*`、余额查询三接口、`/v1/stream/chat/completions` SSE；统一 `gateway_call()` 内核复用鉴权/限流/计费。
+- **P4 公开页**：`/pricing`（7 分组双价，配置来自 REA 抓取）、`/docs`（5 类 40 篇）、`/speedtest`、`/privacy-policy`、`/refund-policy`、`/user-agreement`，`/api/pricing` 公开接口。
+- **P5 用户增强**：注册验证码挑战/校验、用户名查重、站内消息（收件箱/未读/已读）、邮件通知分类、批量建 Key。
+- **P6 渠道与钱包**：渠道路由/上游线路（API Key 只存哈希）/Key 池；人民币钱包、应收账款、授信发放（自动入账+站内信）。
+- **P7 企业与运营**：企业客户/额度/账单/报价，运营 analytics/营销看板/agent-ops/部署/边缘池/服务状态/支持管理，统一 `ops_records` 表。
+- 新表：inbox / captchas / notify_prefs / channel_routes / upstreams / key_pools / receivables / credit_grants / rmb_wallet / ops_records（备份脚本已同步）。
+- 自测：新增 test_p3~test_p7，八套合计 **PASS 361 / FAIL 0**；本地真实浏览器逐页点击新模块 + 6 个公开页均渲染正常。
+- 外部依赖（真模型/真支付/OAuth）按辉哥定的策略做 adapter 留位、默认 mock，未接真实凭证。
 

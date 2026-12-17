@@ -163,6 +163,10 @@
   .crow{display:flex;justify-content:space-between;background:var(--card2);border:1px solid var(--line);
     border-radius:10px;padding:10px 12px;font-size:13px;color:var(--sub)}
   .crow b{color:var(--ink)}
+  .ib-item{padding:13px 15px;border:1px solid var(--line);border-radius:10px;margin-bottom:9px;cursor:pointer;background:var(--card2)}
+  .ib-item.unread{border-left:3px solid var(--brand);background:#f0fdf4}
+  .ib-h{display:flex;justify-content:space-between;gap:12px;font-size:13.5px}
+  .ib-b{color:var(--sub);font-size:12.5px;margin-top:5px}
   /* 套餐卡 */
   .plan-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
   .plan{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:16px}
@@ -237,16 +241,24 @@
       <div class="mgroup">
         <div class="mgroup-t">钱包</div>
         <a data-p="billing"><span class="ic">👛</span><span>钱包总览</span></a>
+        <a data-p="finance"><span class="ic">💰</span><span>资金与授信</span></a>
       </div>
       <div class="mgroup">
         <div class="mgroup-t">团队与营销</div>
         <a data-p="sub"><span class="ic">👥</span><span>子账户</span></a>
         <a data-p="referral"><span class="ic">📣</span><span>渠道推广</span></a>
+        <a data-p="channel"><span class="ic">🔀</span><span>渠道与上游</span></a>
       </div>
       <div class="mgroup">
         <div class="mgroup-t">帮助与支持</div>
         <a data-p="tickets"><span class="ic">🎫</span><span>消息与支持</span></a>
+        <a data-p="inbox"><span class="ic">📬</span><span>站内消息</span></a>
         <a data-p="models"><span class="ic">🧩</span><span>模型与接入</span></a>
+      </div>
+      <div class="mgroup">
+        <div class="mgroup-t">企业与运营</div>
+        <a data-p="enterprise"><span class="ic">🏢</span><span>企业版</span></a>
+        <a data-p="ops"><span class="ic">📈</span><span>运营中心</span></a>
       </div>
     </div>
     <div class="side-foot acct" id="acctBox">
@@ -421,6 +433,53 @@
       </div>
     </div>
 
+    <!-- 站内消息 -->
+    <div class="page" id="p-inbox">
+      <div class="panel"><h3>站内消息 <span class="sub"><span id="ibUnread">0</span> 条未读</span>
+        <button class="btn btn-ghost btn-sm" onclick="ibReadAll()">全部标为已读</button></h3>
+        <div id="ibList"></div>
+      </div>
+    </div>
+
+    <!-- P6 渠道与上游 -->
+    <div class="page" id="p-channel">
+      <div class="panel"><h3>上游线路 <button class="btn btn-primary btn-sm" onclick="chAddUpstream()">+ 添加上游</button></h3>
+        <table><thead><tr><th>名称</th><th>Base URL</th><th>分组</th><th>状态</th><th>延迟</th><th>操作</th></tr></thead><tbody id="chUpBody"></tbody></table>
+        <p class="dim" style="margin:12px 0 0">API Key 只存哈希，不回显。上游为演示配置，实际转发需接真实模型adapter。</p>
+      </div>
+      <div class="panel"><h3>渠道路由 <button class="btn btn-primary btn-sm" onclick="chAddRoute()">+ 添加路由</button></h3>
+        <table><thead><tr><th>名称</th><th>匹配模型</th><th>上游</th><th>优先级</th><th>状态</th><th>操作</th></tr></thead><tbody id="chRtBody"></tbody></table>
+      </div>
+      <div class="panel"><h3>Key 池 <button class="btn btn-primary btn-sm" onclick="chAddPool()">+ 新建池</button></h3>
+        <table><thead><tr><th>名称</th><th>分组</th><th>已用 / 总数</th><th>操作</th></tr></thead><tbody id="chPoolBody"></tbody></table>
+      </div>
+    </div>
+
+    <!-- P6 资金与授信 -->
+    <div class="page" id="p-finance">
+      <div class="cards">
+        <div class="card"><div class="lbl">人民币钱包</div><div class="val c" id="finRmb">¥0</div></div>
+        <div class="card"><div class="lbl">冻结</div><div class="val" id="finFrozen">¥0</div></div>
+        <div class="card"><div class="lbl">应收账款</div><div class="val" id="finRecv">¥0</div></div>
+        <div class="card"><div class="lbl">已发放授信</div><div class="val g" id="finGrant">¥0</div></div>
+      </div>
+      <div class="panel"><h3>人民币钱包 <span class="sub">模拟充值，不扣真钱</span></h3>
+        <div style="display:flex;gap:10px;max-width:420px"><input id="rmbAmt" type="number" min="1" step="0.01" value="100" style="flex:1;padding:9px 12px;background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--ink)">
+        <button class="btn btn-primary" onclick="finTopup()">充值</button></div>
+      </div>
+      <div class="panel"><h3>应收账款 <button class="btn btn-primary btn-sm" onclick="finAddRecv()">+ 新建应收</button></h3>
+        <table><thead><tr><th>客户</th><th>金额</th><th>状态</th><th>创建</th><th>操作</th></tr></thead><tbody id="finRecvBody"></tbody></table>
+      </div>
+      <div class="panel"><h3>发放授信 <button class="btn btn-primary btn-sm" onclick="finGrantDo()">发放</button></h3>
+        <div class="row2" style="max-width:680px">
+          <div class="field" style="margin:0"><label>目标邮箱</label><input id="grEmail" placeholder="对方注册邮箱"></div>
+          <div class="field" style="margin:0"><label>金额（元）</label><input id="grAmt" type="number" min="1" step="0.01" value="10"></div>
+        </div>
+        <div class="field" style="max-width:680px;margin-top:10px"><label>备注</label><input id="grNote" placeholder="可选"></div>
+        <table style="margin-top:16px"><thead><tr><th>对象</th><th>金额</th><th>备注</th><th>时间</th></tr></thead><tbody id="finGrantBody"></tbody></table>
+      </div>
+    </div>
+
     <!-- 工单 -->
     <div class="page" id="p-tickets">
       <div class="panel"><h3>我的工单 <span class="sub">每步进度邮件通知 · 退款/计费问题选「配额、计费与退款」</span>
@@ -515,6 +574,41 @@
         <p class="sub" style="margin:0 0 10px">Base URL：<span class="mono" id="baseUrl">—</span></p>
         <div class="code" id="curlSample"></div>
         <p class="dim" style="margin:10px 0 0">⚠️ 本地原型：返回模拟文本，不连真实模型；充值/支付均为模拟，不扣真钱。</p>
+      </div>
+    </div>
+
+    <!-- P7 企业版 -->
+    <div class="page" id="p-enterprise">
+      <div class="panel"><h3>企业客户 <button class="btn btn-primary btn-sm" onclick="opAdd('enterprise/customers','企业客户')">+ 新增客户</button></h3>
+        <p class="sub" style="margin:0 0 12px">企业版支持客户管理、额度分配、用量与账单查询，以及报价申请。当前为演示数据，接真实企业账号后自动同步。</p>
+        <div id="opCustomers"></div>
+      </div>
+      <div class="d3">
+        <div class="panel dcard"><h3>企业额度</h3><div id="opCredits" class="dim">暂无记录</div></div>
+        <div class="panel dcard"><h3>企业账单</h3><div id="opBills" class="dim">暂无记录</div></div>
+        <div class="panel dcard"><h3>报价申请</h3><div id="opQuotes" class="dim">暂无记录</div></div>
+      </div>
+    </div>
+
+    <!-- P7 运营中心 -->
+    <div class="page" id="p-ops">
+      <div class="cards">
+        <div class="card"><div class="lbl">运营记录</div><div class="val" id="opsAnalytics">0</div></div>
+        <div class="card"><div class="lbl">营销活动</div><div class="val" id="opsMarketing">0</div></div>
+        <div class="card"><div class="lbl">Agent 任务</div><div class="val" id="opsAgents">0</div></div>
+        <div class="card"><div class="lbl">服务状态</div><div class="val g" id="opsStatus">正常</div></div>
+      </div>
+      <div class="panel"><h3>运营工具</h3>
+        <div class="d3">
+          <div class="panel dcard"><h3>数据分析</h3><button class="btn btn-ghost btn-sm" onclick="opAdd('analytics','分析记录')">+ 记录</button></div>
+          <div class="panel dcard"><h3>营销看板</h3><button class="btn btn-ghost btn-sm" onclick="opAdd('marketing/dashboard','营销活动')">+ 活动</button></div>
+          <div class="panel dcard"><h3>Agent 运营</h3><button class="btn btn-ghost btn-sm" onclick="opAdd('agent-ops','Agent 任务')">+ 任务</button></div>
+        </div>
+      </div>
+      <div class="panel"><h3>最近记录</h3><div id="opsRecent" class="dim">暂无记录</div></div>
+      <div class="panel"><h3>部署与边缘节点 <span class="sub">演示配置</span></h3>
+        <div class="row2"><div class="field" style="margin:0"><label>部署记录</label><div id="opsDeploy" class="dim">—</div></div>
+        <div class="field" style="margin:0"><label>边缘节点池</label><div id="opsEdge" class="dim">—</div></div></div>
       </div>
     </div>
 
@@ -618,7 +712,7 @@
 <script>
 // ---- 登录态守卫
 if(!GW.token()){location.href='/login';}
-const TITLES={overview:'数据看板',keys:'API Key',usage:'API 用量',logs:'使用日志',billing:'钱包总览',sub:'子账户',referral:'渠道推广',tickets:'消息与支持',models:'模型与接入',account:'账户设置'};
+const TITLES={overview:'数据看板',keys:'API Key',usage:'API 用量',logs:'使用日志',billing:'钱包总览',finance:'资金与授信',sub:'子账户',referral:'渠道推广',channel:'渠道与上游',tickets:'消息与支持',inbox:'站内消息',models:'模型与接入',enterprise:'企业版',ops:'运营中心',account:'账户设置'};
 const KIND_NAMES={monthly:'月卡',weekly:'7天卡',voucher:'体验券'};
 let OV={},KEYS=[],DAILY={days:[],keys:[]},LOGS=[],ORDERS=[],INVOICES=[],TICKETS=[],TICKET_CATS=[],TICKET_PRIS=[],TICKET_CUR=null;
 let SUB={sub_enabled:false,invites:[],members:[]},REF={partner:false,stats:null,payouts:[]},CHECKIN={checked_today:false,streak:0};
@@ -695,6 +789,7 @@ function go(p){
   document.querySelectorAll('#menu a').forEach(a=>a.classList.toggle('active',a.dataset.p===p));
   document.getElementById('pageTitle').textContent=TITLES[p];
   loadAll();
+  if(p==='enterprise'||p==='ops')loadOps();
 }
 document.querySelectorAll('#menu a').forEach(a=>a.onclick=()=>go(a.dataset.p));
 
@@ -1065,6 +1160,141 @@ function printInvoice(id){
   w.document.write(html); w.document.close();
 }
 
+// ---- P7 企业版 / 运营中心
+let OP={customers:[],credits:[],bills:[],quotes:[],analytics:[],marketing:[],agents:[],status:[],deploy:[],edge:[]};
+const OP_PATHS={customers:'enterprise/customers',credits:'enterprise/credits',bills:'enterprise/bills',
+  quotes:'enterprise/quote',analytics:'analytics',marketing:'marketing/dashboard',agents:'agent-ops',
+  status:'service-status',deploy:'deployment',edge:'edge-pool'};
+function opList(k){return OP[k]||[];}
+function opRows(k,cols){
+  const items=opList(k);
+  return items.length?'<table><thead><tr>'+cols.map(c=>'<th>'+c+'</th>').join('')+'</tr></thead><tbody>'+
+    items.map(x=>'<tr>'+cols.map((c,i)=>{
+      let v=i===0?x.title:(i===1?x.status:(i===2?dt(x.created):dt(x.created)));
+      return '<td>'+esc(v||'—')+'</td>'}).join('')+'</tr>').join('')+'</tbody></table>':'<div class="empty">暂无记录</div>';
+}
+function renderOps(){
+  document.getElementById('opCustomers').innerHTML=opRows('customers',['客户','状态','创建']);
+  document.getElementById('opCredits').innerHTML=opRows('credits',['额度记录','状态','时间']);
+  document.getElementById('opBills').innerHTML=opRows('bills',['账单','状态','时间']);
+  document.getElementById('opQuotes').innerHTML=opRows('quotes',['报价申请','状态','时间']);
+  document.getElementById('opsAnalytics').textContent=opList('analytics').length;
+  document.getElementById('opsMarketing').textContent=opList('marketing').length;
+  document.getElementById('opsAgents').textContent=opList('agents').length;
+  document.getElementById('opsStatus').textContent=opList('status').length?'有记录':'正常';
+  const recent=[...opList('analytics'),...opList('marketing'),...opList('agents')].sort((a,b)=>b.created-a.created).slice(0,10);
+  document.getElementById('opsRecent').innerHTML=recent.length?recent.map(x=>`<div class="ib-item"><div class="ib-h"><b>${esc(x.title)}</b><span class="dim">${dt(x.created)}</span></div></div>`).join(''):'暂无记录';
+  document.getElementById('opsDeploy').textContent=opList('deploy').length?opList('deploy')[0].title:'—';
+  document.getElementById('opsEdge').textContent=opList('edge').length?opList('edge')[0].title:'—';
+}
+async function loadOps(){
+  const keys=Object.keys(OP_PATHS);
+  const res=await Promise.all(keys.map(k=>GW.api('/api/'+OP_PATHS[k]).catch(()=>({items:[]}))));
+  OP={};keys.forEach((k,i)=>OP[k]=res[i].items||[]);renderOps();
+}
+async function opAdd(path,label){
+  const title=prompt(label+'名称',label);if(!title)return;
+  const r=await GW.api('/api/'+path,{method:'POST',body:JSON.stringify({title})});
+  if(r.error){toast(errMsg(r));return;}toast('已记录');loadOps();
+}
+
+// ---- P6 渠道与资金
+let CH={upstreams:[],routes:[],pools:[]},FIN={wallet:{balance:0,frozen:0},receivables:[],granted:[]};
+function renderChannel(){
+  document.getElementById('chUpBody').innerHTML=CH.upstreams.length?CH.upstreams.map(u=>`<tr><td><b>${esc(u.name)}</b></td><td class="mono dim">${esc(u.base_url)}</td><td>${esc(u.group_id)}</td><td><span class="tag t-ok">${esc(u.status)}</span></td><td>${u.latency_ms||'—'}</td><td><button class="btn btn-danger btn-sm" onclick="chDel('upstream','${u.id}')">删除</button></td></tr>`).join(''):'<tr><td colspan="6" class="empty">暂无上游</td></tr>';
+  document.getElementById('chRtBody').innerHTML=CH.routes.length?CH.routes.map(r=>`<tr><td><b>${esc(r.name)}</b></td><td class="mono">${esc(r.match_model)}</td><td class="mono dim">${esc(r.upstream_id)}</td><td>${r.priority}</td><td><span class="tag ${r.enabled?'t-ok':'t-warn'}">${r.enabled?'启用':'停用'}</span></td><td><button class="btn btn-ghost btn-sm" onclick="chToggle('${r.id}')">启停</button> <button class="btn btn-danger btn-sm" onclick="chDel('routing','${r.id}')">删除</button></td></tr>`).join(''):'<tr><td colspan="6" class="empty">暂无路由</td></tr>';
+  document.getElementById('chPoolBody').innerHTML=CH.pools.length?CH.pools.map(p=>`<tr><td><b>${esc(p.name)}</b></td><td>${esc(p.group_id)}</td><td>${p.used} / ${p.total}</td><td><button class="btn btn-danger btn-sm" onclick="chDel('key-pools','${p.id}')">删除</button></td></tr>`).join(''):'<tr><td colspan="4" class="empty">暂无 Key 池</td></tr>';
+}
+async function loadChannel(){
+  const [u,r,p]=await Promise.all([
+    GW.api('/api/channel/upstream').catch(()=>({upstreams:[]})),
+    GW.api('/api/channel/routing').catch(()=>({routes:[]})),
+    GW.api('/api/channel/key-pools').catch(()=>({pools:[]}))]);
+  CH={upstreams:u.upstreams||[],routes:r.routes||[],pools:p.pools||[]};renderChannel();
+}
+async function chDel(kind,id){
+  if(!confirm('确定删除？'))return;
+  await GW.api('/api/channel/'+kind,{method:'POST',body:JSON.stringify({action:'delete',id})});
+  toast('已删除');loadChannel();
+}
+async function chToggle(id){
+  await GW.api('/api/channel/routing',{method:'POST',body:JSON.stringify({action:'toggle',id})});loadChannel();
+}
+async function chAddUpstream(){
+  const name=prompt('上游名称','主线路');if(!name)return;
+  const base=prompt('Base URL','https://api.example.com/v1');if(!base)return;
+  const key=prompt('API Key（可选，只存哈希）','')||'';
+  const r=await GW.api('/api/channel/upstream',{method:'POST',body:JSON.stringify({name,base_url:base,api_key:key,group_id:'standard'})});
+  if(r.error){toast(errMsg(r));return;}toast('上游已添加');loadChannel();
+}
+async function chAddRoute(){
+  const name=prompt('路由名称','GPT走主线路');if(!name)return;
+  const match=prompt('匹配模型（* 通配）','gpt-*')||'*';
+  const up=prompt('上游 ID',CH.upstreams[0]&&CH.upstreams[0].id||'');if(!up)return;
+  const r=await GW.api('/api/channel/routing',{method:'POST',body:JSON.stringify({name,match_model:match,upstream_id:up,priority:10})});
+  if(r.error){toast(errMsg(r));return;}toast('路由已添加');loadChannel();
+}
+async function chAddPool(){
+  const name=prompt('池名称','Key池A');if(!name)return;
+  const total=prompt('总数','10')||'10';
+  const r=await GW.api('/api/channel/key-pools',{method:'POST',body:JSON.stringify({name,total:Number(total),group_id:'standard'})});
+  if(r.error){toast(errMsg(r));return;}toast('Key 池已创建');loadChannel();
+}
+function renderFinance(){
+  document.getElementById('finRmb').textContent='¥'+num(FIN.wallet.balance).toFixed(2);
+  document.getElementById('finFrozen').textContent='¥'+num(FIN.wallet.frozen).toFixed(2);
+  document.getElementById('finRecv').textContent='¥'+FIN.receivables.filter(x=>x.status==='pending').reduce((a,x)=>a+num(x.amount),0).toFixed(2);
+  document.getElementById('finGrant').textContent='¥'+FIN.granted.reduce((a,x)=>a+num(x.amount),0).toFixed(2);
+  document.getElementById('finRecvBody').innerHTML=FIN.receivables.length?FIN.receivables.map(x=>`<tr><td>${esc(x.customer)}</td><td class="mono">¥${num(x.amount).toFixed(2)}</td><td><span class="tag ${x.status==='paid'?'t-ok':'t-warn'}">${esc(x.status)}</span></td><td class="dim">${dt(x.created)}</td><td>${x.status!=='paid'?`<button class="btn btn-ghost btn-sm" onclick="finSettle('${x.id}')">结清</button>`:'—'}</td></tr>`).join(''):'<tr><td colspan="5" class="empty">暂无应收</td></tr>';
+  document.getElementById('finGrantBody').innerHTML=FIN.granted.length?FIN.granted.map(x=>`<tr><td class="mono dim">${esc(x.to_user)}</td><td class="mono">¥${num(x.amount).toFixed(2)}</td><td>${esc(x.note||'—')}</td><td class="dim">${dt(x.created)}</td></tr>`).join(''):'<tr><td colspan="4" class="empty">暂无发放记录</td></tr>';
+}
+async function loadFinance(){
+  const [w,rc,cg]=await Promise.all([
+    GW.api('/api/rmb-wallet').catch(()=>({wallet:{balance:0,frozen:0}})),
+    GW.api('/api/receivables').catch(()=>({receivables:[]})),
+    GW.api('/api/credit-grants').catch(()=>({granted:[],received:[]}))]);
+  FIN={wallet:w.wallet||{balance:0,frozen:0},receivables:rc.receivables||[],granted:cg.granted||[]};renderFinance();
+}
+async function finTopup(){
+  const amt=document.getElementById('rmbAmt').value;
+  const r=await GW.api('/api/rmb-wallet/topup',{method:'POST',body:JSON.stringify({amount:Number(amt)})});
+  if(r.error){toast(errMsg(r));return;}toast('充值成功（模拟）');loadFinance();
+}
+async function finAddRecv(){
+  const customer=prompt('客户名称','企业客户');if(!customer)return;
+  const amount=prompt('金额','100');if(!amount)return;
+  const r=await GW.api('/api/receivables',{method:'POST',body:JSON.stringify({customer,amount:Number(amount)})});
+  if(r.error){toast(errMsg(r));return;}toast('应收已创建');loadFinance();
+}
+async function finSettle(id){
+  await GW.api('/api/receivables',{method:'POST',body:JSON.stringify({action:'settle',id})});toast('已结清');loadFinance();
+}
+async function finGrantDo(){
+  const email=document.getElementById('grEmail').value.trim(),amount=document.getElementById('grAmt').value;
+  if(!email||!amount){toast('请填邮箱和金额');return;}
+  const r=await GW.api('/api/credit-grants',{method:'POST',body:JSON.stringify({email,amount:Number(amount),note:document.getElementById('grNote').value})});
+  if(r.error){toast(errMsg(r));return;}toast('授信已发放');loadFinance();
+}
+
+// ---- P5 站内消息
+let INBOX=[],IB_UNREAD=0;
+function renderInbox(){
+  document.getElementById('ibUnread').textContent=IB_UNREAD;
+  document.getElementById('ibList').innerHTML=INBOX.length?INBOX.map(m=>`<div class="ib-item ${m.read?'':'unread'}" onclick="ibRead('${m.id}')">
+    <div class="ib-h"><b>${esc(m.title)}</b><span class="dim">${dt(m.created)}</span></div>
+    <div class="ib-b">${esc(m.body||'')}</div></div>`).join(''):'<div class="empty">暂无消息</div>';
+}
+async function loadInbox(){
+  const d=await GW.api('/api/inbox').catch(()=>({messages:[],unread:0}));
+  INBOX=d.messages||[]; IB_UNREAD=d.unread||0; renderInbox();
+}
+async function ibRead(id){
+  await GW.api('/api/user/inbox/read',{method:'POST',body:JSON.stringify({id})}); loadInbox();
+}
+async function ibReadAll(){
+  await GW.api('/api/user/inbox/read-all',{method:'POST',body:'{}'}); toast('已全部标为已读'); loadInbox();
+}
+
 // ---- 工单（分类 + 线程 + 邮件通知 + 一键结案）
 function ticketTag(st){
   const c=st==='已结案'?'t-ok':(st==='处理中'?'t-info':'t-warn');
@@ -1331,19 +1561,36 @@ async function resetAll(){
   toast('已重置'); loadAll();
 }
 
-// ---- 总加载
+// ---- 总加载（并发竞态防护：只有最后一次请求能写入全局并渲染）
+let LOAD_SEQ=0;
 async function loadAll(){
+  const seq=++LOAD_SEQ;
   try{
-    OV=await GW.api('/api/overview').catch(()=>({}));
-    if(OV.error){return;}
+    const ov=await GW.api('/api/overview').catch(()=>({}));
+    if(ov.error||seq!==LOAD_SEQ)return;
     const ks=await GW.api('/api/keys').catch(()=>({keys:[]}));
-    KEYS=ks.keys||[];
-    ORDERS=(await GW.api('/api/orders').catch(()=>({orders:[]}))).orders||[];
-    INVOICES=(await GW.api('/api/invoices').catch(()=>({invoices:[]}))).invoices||[];
+    const orders=(await GW.api('/api/orders').catch(()=>({orders:[]}))).orders||[];
+    const invoices=(await GW.api('/api/invoices').catch(()=>({invoices:[]}))).invoices||[];
     const tk=await GW.api('/api/tickets').catch(()=>({tickets:[]}));
-    TICKETS=tk.tickets||[]; TICKET_CATS=tk.categories||[]; TICKET_PRIS=tk.priorities||[];
-    await loadCheckin(); await loadSub(); await loadReferral();
-    renderOverview(); renderKeys(); renderBilling(); renderSub(); renderReferral(); renderTickets(); renderAccount();
+    const tickets=tk.tickets||[], cats=tk.categories||[], pris=tk.priorities||[];
+    const ci=await GW.api('/api/checkin').catch(()=>({checked_today:false,streak:0}));
+    const sub=ov.is_sub?{is_sub:true}:await GW.api('/api/sub').catch(()=>({sub_enabled:false,invites:[],members:[]}));
+    const ref=await GW.api('/api/referral').catch(()=>({partner:false,stats:null,payouts:[]}));
+    const ib=await GW.api('/api/inbox').catch(()=>({messages:[],unread:0}));
+    const chU=await GW.api('/api/channel/upstream').catch(()=>({upstreams:[]}));
+    const chR=await GW.api('/api/channel/routing').catch(()=>({routes:[]}));
+    const chP=await GW.api('/api/channel/key-pools').catch(()=>({pools:[]}));
+    const fW=await GW.api('/api/rmb-wallet').catch(()=>({wallet:{balance:0,frozen:0}}));
+    const fR=await GW.api('/api/receivables').catch(()=>({receivables:[]}));
+    const fG=await GW.api('/api/credit-grants').catch(()=>({granted:[],received:[]}));
+    if(seq!==LOAD_SEQ)return;
+    OV=ov; KEYS=ks.keys||[]; ORDERS=orders; INVOICES=invoices;
+    INBOX=ib.messages||[]; IB_UNREAD=ib.unread||0;
+    CH={upstreams:chU.upstreams||[],routes:chR.routes||[],pools:chP.pools||[]};
+    FIN={wallet:fW.wallet||{balance:0,frozen:0},receivables:fR.receivables||[],granted:fG.granted||[]};
+    TICKETS=tickets; TICKET_CATS=cats; TICKET_PRIS=pris;
+    CHECKIN=ci; SUB=sub; REF=ref;
+    renderOverview(); renderKeys(); renderBilling(); renderSub(); renderReferral(); renderTickets(); renderInbox(); renderChannel(); renderFinance(); renderAccount();
     await loadDaily(); await loadLogs();
   }catch(e){console.error(e);}
 }

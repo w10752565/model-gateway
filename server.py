@@ -20,6 +20,7 @@ AI 模型聚合网关 · 分组计费内核 + 控制台（P0+P1）
 启动：python server.py         本地  http://127.0.0.1:8765/
       RENDER=1 PORT=10000     云端  绑定 0.0.0.0
 """
+import base64
 import ipaddress
 import json
 import os
@@ -57,7 +58,10 @@ SIGNUP_NOTICE = "已赠送体验金 %.2f 元 + ¥%.0f 新人体验券（标准�
 ALL_TABLES = ["users", "sessions", "api_keys", "usage", "tickets", "reset_codes",
               "sysmeta", "groups", "models", "plans", "orders", "invoices",
               "sub_invites", "ticket_messages", "commissions", "payouts",
-              "redeem_codes", "redeem_logs", "checkins"]
+              "redeem_codes", "redeem_logs", "checkins",
+              "inbox", "captchas", "notify_prefs",
+              "channel_routes", "upstreams", "key_pools",
+              "receivables", "credit_grants", "rmb_wallet", "ops_records"]
 
 # ---------------------------------------------------------------- P2 商业化参数
 TICKET_CATEGORIES = ["配额、计费与退款", "API 与模型调用", "Key 与账户",
@@ -74,7 +78,69 @@ REFERRAL_MIN_WITHDRAW = 1.0
 CHECKIN_BASE = 0.10
 CHECKIN_WEEK_BONUS = 0.50
 REDEEM_KINDS = ("wallet", "voucher", "weekly", "monthly")
+NOTIFY_CATEGORIES = ("计费与余额", "API 异常", "工单进度", "推广佣金", "系统公告")
 ADMIN_TOKEN = os.environ.get("BACKUP_TOKEN", "gw-backup-2026-claw")
+
+# ================= P4 定价页配置（REA 从 heyroute.ai 逆向抓取，2026-12-17）==================
+PRICING_GROUPS = [
+    {"id": 'codex', "name": 'Codex-Pro20x', "pct": 0.045, "desc": '快速响应、不限流 GPT 系列', "endpoints": '/v1/chat/completions · /v1/responses', "models": [
+      {"id": 'gpt-6.3-astra', "list_in": 8.0, "price_in": 0.36, "list_cache": 0.4, "price_cache": 0.018, "list_out": 40.0, "price_out": 1.8},
+      {"id": 'gpt-6.2-astra', "list_in": 8.0, "price_in": 0.36, "list_cache": 0.4, "price_cache": 0.018, "list_out": 40.0, "price_out": 1.8},
+      {"id": 'gpt-6.2-sol', "list_in": 2.0, "price_in": 0.09, "list_cache": 0.1, "price_cache": 0.0045, "list_out": 10.0, "price_out": 0.45},
+      {"id": 'gpt-6.1-terra', "list_in": 1.0, "price_in": 0.045, "list_cache": 0.05, "price_cache": 0.0022, "list_out": 5.0, "price_out": 0.22},
+      {"id": 'gpt-5.6-sol', "list_in": 2.0, "price_in": 0.09, "list_cache": 0.2, "price_cache": 0.009, "list_out": 10.0, "price_out": 0.45},
+      {"id": 'gpt-5.6-terra', "list_in": 2.0, "price_in": 0.09, "list_cache": 0.2, "price_cache": 0.009, "list_out": 10.0, "price_out": 0.45},
+      {"id": 'gpt-6-astra', "list_in": 2.0, "price_in": 0.09, "list_cache": 0.2, "price_cache": 0.009, "list_out": 10.0, "price_out": 0.45},
+      {"id": 'gpt-6.1-sol', "list_in": 2.0, "price_in": 0.09, "list_cache": 0.2, "price_cache": 0.009, "list_out": 10.0, "price_out": 0.45},
+    ]},
+    {"id": 'claude_kiro', "name": 'Claude-Kiro', "pct": 0.055, "desc": '高性价比 Claude 模型', "endpoints": '/v1/messages', "models": [
+      {"id": 'claude-opus-5-5', "list_in": 4.0, "price_in": 0.22, "list_cache": 0.2, "price_cache": 0.011, "list_out": 20.0, "price_out": 1.1},
+      {"id": 'claude-sonnet-5-5', "list_in": 2.0, "price_in": 0.11, "list_cache": 0.1, "price_cache": 0.0055, "list_out": 10.0, "price_out": 0.55},
+      {"id": 'claude-sonnet-4-5', "list_in": 3.0, "price_in": 0.17, "list_cache": 0.3, "price_cache": 0.017, "list_out": 15.0, "price_out": 0.82},
+      {"id": 'claude-haiku-4-5-20251001', "list_in": 2.0, "price_in": 0.11, "list_cache": 0.2, "price_cache": 0.011, "list_out": 10.0, "price_out": 0.55},
+      {"id": 'claude-opus-5', "list_in": 2.0, "price_in": 0.11, "list_cache": 0.2, "price_cache": 0.011, "list_out": 10.0, "price_out": 0.55},
+    ]},
+    {"id": 'standard', "name": 'Standard', "pct": 0.3, "desc": '国产模型 GLM / DeepSeek / Qwen / Kimi 等', "endpoints": '/v1/chat/completions', "models": [
+      {"id": 'glm-5.3', "list_in": 1.19, "price_in": 0.36, "list_cache": 0.3, "price_cache": 0.089, "list_out": 4.17, "price_out": 1.25},
+      {"id": 'glm-5.3-flashx', "list_in": 0.3, "price_in": 0.089, "list_cache": 0.085, "price_cache": 0.025, "list_out": 1.04, "price_out": 0.31},
+      {"id": 'deepseek-v4-pro', "list_in": 1.34, "price_in": 0.4, "list_cache": 0.045, "price_cache": 0.013, "list_out": 4.02, "price_out": 1.21},
+      {"id": 'kimi-k3.1-pro', "list_in": 1.94, "price_in": 0.58, "list_cache": 0.19, "price_cache": 0.058, "list_out": 10.13, "price_out": 3.04},
+      {"id": 'kimi-k2.7-code', "list_in": 0.97, "price_in": 0.29, "list_cache": 0.19, "price_cache": 0.058, "list_out": 4.02, "price_out": 1.21},
+      {"id": 'qwen3.7-plus', "list_in": 0.3, "price_in": 0.089, "list_cache": 0.06, "price_cache": 0.018, "list_out": 1.19, "price_out": 0.36},
+      {"id": 'step-5', "list_in": 1.04, "price_in": 0.31, "list_cache": 0.1, "price_cache": 0.031, "list_out": 2.98, "price_out": 0.89},
+      {"id": 'hy3', "list_in": 0.15, "price_in": 0.045, "list_cache": 0.037, "price_cache": 0.011, "list_out": 0.6, "price_out": 0.18},
+      {"id": 'hy4-flash', "list_in": 0.069, "price_in": 0.021, "list_cache": 0.003, "price_cache": 0.0009, "list_out": 0.28, "price_out": 0.084},
+      {"id": 'deepseek-v4.1-flash', "list_in": 2.0, "price_in": 0.6, "list_cache": 0.2, "price_cache": 0.06, "list_out": 10.0, "price_out": 3.0},
+      {"id": 'deepseek-v4.1-flash-1214', "list_in": 2.0, "price_in": 0.6, "list_cache": 0.2, "price_cache": 0.06, "list_out": 10.0, "price_out": 3.0},
+      {"id": 'glm-5.3-flash', "list_in": 2.0, "price_in": 0.6, "list_cache": 0.2, "price_cache": 0.06, "list_out": 10.0, "price_out": 3.0},
+      {"id": 'hy4', "list_in": 2.0, "price_in": 0.6, "list_cache": 0.2, "price_cache": 0.06, "list_out": 10.0, "price_out": 3.0},
+      {"id": 'kimi-k3', "list_in": 2.0, "price_in": 0.6, "list_cache": 0.2, "price_cache": 0.06, "list_out": 10.0, "price_out": 3.0},
+      {"id": 'minimax-m3', "list_in": 2.0, "price_in": 0.6, "list_cache": 0.2, "price_cache": 0.06, "list_out": 10.0, "price_out": 3.0},
+      {"id": 'qwen3.8-max', "list_in": 2.0, "price_in": 0.6, "list_cache": 0.2, "price_cache": 0.06, "list_out": 10.0, "price_out": 3.0},
+    ]},
+    {"id": 'gemini', "name": 'Gemini', "pct": 0.3, "desc": 'Gemini 4 全系 + Gemini 3 Flash', "endpoints": '/v1beta · /v1/chat/completions', "models": [
+      {"id": 'gemini-3-flash', "list_in": 0.5, "price_in": 0.15, "list_cache": 0.05, "price_cache": 0.015, "list_out": 3.0, "price_out": 0.9},
+      {"id": 'gemini-3.1-flash-lite', "list_in": 2.0, "price_in": 0.6, "list_cache": 0.2, "price_cache": 0.06, "list_out": 10.0, "price_out": 3.0},
+      {"id": 'gemini-3.8-flash', "list_in": 2.0, "price_in": 0.6, "list_cache": 0.2, "price_cache": 0.06, "list_out": 10.0, "price_out": 3.0},
+      {"id": 'gemini-4-carbon', "list_in": 2.0, "price_in": 0.6, "list_cache": 0.2, "price_cache": 0.06, "list_out": 10.0, "price_out": 3.0},
+      {"id": 'gemini-4-hydrogen', "list_in": 2.0, "price_in": 0.6, "list_cache": 0.2, "price_cache": 0.06, "list_out": 10.0, "price_out": 3.0},
+      {"id": 'gemini-4-neon', "list_in": 2.0, "price_in": 0.6, "list_cache": 0.2, "price_cache": 0.06, "list_out": 10.0, "price_out": 3.0},
+    ]},
+    {"id": 'gemini_official', "name": 'Gemini Official Key', "pct": 0.9, "desc": '直连 Google AI Studio 官方 Key', "endpoints": '/v1beta · /v1/chat/completions', "models": [
+      {"id": 'gemini-3.8-flash', "list_in": 0.75, "price_in": 0.68, "list_cache": 0.075, "price_cache": 0.068, "list_out": 3.75, "price_out": 3.38},
+      {"id": 'gemini-3.1-flash-lite', "list_in": 0.25, "price_in": 0.23, "list_cache": 0.025, "price_cache": 0.023, "list_out": 1.5, "price_out": 1.35},
+    ]},
+    {"id": 'openai_official', "name": 'OpenAI Official Key', "pct": 0.6, "desc": '直连 OpenAI 官方 Key，请求原样透传', "endpoints": '/v1/chat/completions', "models": [
+      {"id": 'gpt-6.2-sol', "list_in": 2.0, "price_in": 1.2, "list_cache": 0.1, "price_cache": 0.06, "list_out": 10.0, "price_out": 6.0},
+      {"id": 'gpt-5.6-sol', "list_in": 5.0, "price_in": 3.0, "list_cache": 0.5, "price_cache": 0.3, "list_out": 30.0, "price_out": 18.0},
+    ]},
+    {"id": 'grok', "name": 'Grok', "pct": 0.035, "desc": 'xAI Grok 全系', "endpoints": '/v1/responses · /v1/chat/completions', "models": [
+      {"id": 'grok-4.5', "list_in": 2.0, "price_in": 0.07, "list_cache": 0.2, "price_cache": 0.007, "list_out": 10.0, "price_out": 0.35},
+      {"id": 'grok-4.6', "list_in": 2.0, "price_in": 0.07, "list_cache": 0.2, "price_cache": 0.007, "list_out": 10.0, "price_out": 0.35},
+      {"id": 'grok-4.7', "list_in": 2.0, "price_in": 0.07, "list_cache": 0.2, "price_cache": 0.007, "list_out": 10.0, "price_out": 0.35},
+    ]},
+]
+
 PORT_GUESS = int(os.environ.get("PORT") or "8765")
 
 # ---------------------------------------------------------------- 分组 / 模型种子
@@ -204,6 +270,43 @@ SCHEMA = [
          id TEXT PRIMARY KEY, user_id TEXT NOT NULL, order_ids TEXT, title TEXT,
          tax_no TEXT, email TEXT, amount REAL NOT NULL DEFAULT 0, doc_no TEXT,
          status TEXT NOT NULL DEFAULT 'issued', created REAL)""",
+    # ---- P5 站内消息 / 注册验证码 / 通知偏好
+    """CREATE TABLE IF NOT EXISTS inbox (
+         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL,
+         title TEXT NOT NULL, body TEXT, read INTEGER NOT NULL DEFAULT 0,
+         ref TEXT, created REAL NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS captchas (
+         id TEXT PRIMARY KEY, challenge TEXT NOT NULL, answer TEXT NOT NULL,
+         used INTEGER NOT NULL DEFAULT 0, expires REAL NOT NULL, created REAL NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS notify_prefs (
+         user_id TEXT NOT NULL, category TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+         PRIMARY KEY (user_id, category))""",
+    # ---- P6 渠道深度 / 钱包 / 授信
+    """CREATE TABLE IF NOT EXISTS channel_routes (
+         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, match_model TEXT,
+         upstream_id TEXT, enabled INTEGER NOT NULL DEFAULT 1, priority INTEGER NOT NULL DEFAULT 0,
+         created REAL)""",
+    """CREATE TABLE IF NOT EXISTS upstreams (
+         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, base_url TEXT,
+         api_key_hash TEXT, group_id TEXT, status TEXT NOT NULL DEFAULT 'active',
+         latency_ms INTEGER, created REAL)""",
+    """CREATE TABLE IF NOT EXISTS key_pools (
+         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT, group_id TEXT,
+         total INTEGER NOT NULL DEFAULT 0, used INTEGER NOT NULL DEFAULT 0,
+         enabled INTEGER NOT NULL DEFAULT 1, created REAL)""",
+    """CREATE TABLE IF NOT EXISTS receivables (
+         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, customer TEXT, amount REAL NOT NULL,
+         status TEXT NOT NULL DEFAULT 'pending', due REAL, created REAL)""",
+    """CREATE TABLE IF NOT EXISTS credit_grants (
+         id TEXT PRIMARY KEY, from_user TEXT NOT NULL, to_user TEXT NOT NULL,
+         amount REAL NOT NULL, note TEXT, created REAL)""",
+    """CREATE TABLE IF NOT EXISTS rmb_wallet (
+         user_id TEXT PRIMARY KEY, balance REAL NOT NULL DEFAULT 0,
+         frozen REAL NOT NULL DEFAULT 0, updated REAL)""",
+    # ---- P7 企业版 / 运营层通用记录（type 区分：customer/enterprise_credit/quote/analytics/...）
+    """CREATE TABLE IF NOT EXISTS ops_records (
+         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, type TEXT NOT NULL,
+         title TEXT, payload TEXT, status TEXT, created REAL NOT NULL)""",
 ]
 
 # 老库升级：缺哪列补哪列（SQLite / Postgres 通用）
@@ -219,6 +322,7 @@ MIGRATIONS = {
         ("partner", "INTEGER DEFAULT 0"),
         ("commission_balance", "REAL DEFAULT 0"),
         ("total_commission", "REAL DEFAULT 0"),
+        ("username", "TEXT"),
     ],
     "tickets": [
         ("category", "TEXT"),
@@ -755,6 +859,107 @@ def send_err(h, err, rid=None):
         "type": "invalid_request_error", "code": code}})
 
 
+def billing_public(ctx):
+    """多协议响应里附带的统一计费明细（去掉内部 key/user 对象）。"""
+    c = ctx["calc"]
+    return {"request_id": ctx["rid"], "protocol": ctx["proto"],
+            "group": ctx["gid"], "group_name": ctx["model"].get("group_name"),
+            "discount_pct": c["pct"], "list_cost": c["list_cost"],
+            "charged": c["charged"], "breakdown": c["breakdown"], "layers": ctx["layers"]}
+
+
+def gateway_call(h, body, proto="chat", model_override=None):
+    """多协议共用的鉴权 / 限流 / 计费内核。
+    返回 (ctx, err)：err=(http, code, msg) 或 None；ctx 含 reply / 用量 / 计费明细。
+    各协议端点只负责把 ctx 组装成自己的响应格式。调用方需自行持 LOCK。"""
+    rid = getattr(h, "_rid", "req_" + uuid.uuid4().hex[:20])
+    key, err = check_key(bearer(h), client_ip(h))
+    if err:
+        record_error(key, (model_override or ""), err, rid)
+        return None, err
+    model_id = str(model_override or body.get("model") or "")
+    model = model_by_id(model_id)
+    gid = key.get("group_id") or "standard"
+    if not model or model["group_id"] != gid:
+        err = (404, "model_not_found", "Model not found for this token's group: %s" % (model_id or "(empty)"))
+        record_error(key, model_id, err, rid)
+        return None, err
+    allow = jload(key.get("allow_models"), None)
+    if allow and model_id not in allow:
+        err = (403, "model_not_allowed_for_key",
+               "Model %s is not allowed for this API key (allowed: %s)" % (model_id, ", ".join(allow)))
+        record_error(key, model_id, err, rid)
+        return None, err
+    payer, member = billing_context(key["user_id"])
+    if member:
+        if not payer or payer["status"] != "active":
+            err = (403, "account_disabled", "The master account is disabled")
+            record_error(key, model_id, err, rid)
+            return None, err
+        if not payer.get("sub_enabled"):
+            err = (403, "sub_accounts_disabled", "Sub-accounts are disabled on the master account")
+            record_error(key, model_id, err, rid)
+            return None, err
+        if member.get("spend_cap") is not None:
+            mspent = member_spent(member["id"])
+            if mspent >= member["spend_cap"] - 1e-12:
+                err = (402, "member_quota_exhausted",
+                       "Sub-account spending cap reached (¥%.4f / ¥%.4f)" % (mspent, member["spend_cap"]))
+                record_error(key, model_id, err, rid)
+                return None, err
+    now = now_ts()
+    recent = DB.query("SELECT id FROM usage WHERE key_tail=? AND ts>? AND ok=1", (key["tail"], now - 60))
+    if len(recent) >= 20:
+        return None, (429, "rate_limit_exceeded", "Rate limit exceeded (20/min)")
+    msgs = body.get("messages") or []
+    if not msgs and body.get("input"):
+        msgs = [{"role": "user", "content": str(body["input"])}]
+    if not msgs and body.get("prompt"):
+        p = body["prompt"]
+        if isinstance(p, list):
+            p = "".join(str(x.get("text") or x.get("content") or "") for x in p if isinstance(x, dict))
+        msgs = [{"role": "user", "content": str(p)}]
+    if not msgs and proto == "gemini":
+        contents = body.get("contents") or []
+        parts = []
+        for c in contents:
+            for part in (c.get("parts") or []):
+                parts.append(str(part.get("text") or ""))
+        msgs = [{"role": "user", "content": " ".join(parts)}]
+    reply, in_tok, out_tok = mock_completion(model_id, msgs)
+    if len(msgs) >= 3:
+        cache_read, cache_write = in_tok // 2, 0
+    else:
+        cache_read, cache_write = 0, in_tok // 10
+    calc = compute_cost(model, in_tok, out_tok, cache_read, cache_write)
+    layers = deduct_balance(payer["id"], gid, calc["charged"], now)
+    if layers is None:
+        err = (402, "insufficient_user_quota",
+               ("Insufficient balance on the master account: this request costs ¥%.6f"
+                if member else "Insufficient balance: this request costs ¥%.6f") % calc["charged"])
+        record_error(key, model_id, err, rid, now)
+        return None, err
+    DB.execute("UPDATE api_keys SET spent=COALESCE(spent,0)+? WHERE id=?", (calc["charged"], key["id"]))
+    dur_ms = max(1, int((time.time() - now) * 1000))
+    client = str(body.get("client") or h.headers.get("X-Client-Name") or proto)[:40]
+    stream_flag = 1 if body.get("stream") else 0
+    DB.execute("""INSERT INTO usage(id,ts,user_id,key_tail,model,in_tok,out_tok,cost,ok,
+                  key_id,group_id,cache_read,cache_write,list_cost,discount,charged,
+                  layers,breakdown,client,dur_ms,stream,request_id,err,payer_id,member_email)
+                  VALUES(?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?,?)""",
+               (uuid.uuid4().hex, now, key["user_id"], key["tail"], model_id,
+                in_tok, out_tok, calc["charged"], key["id"], gid,
+                cache_read, cache_write, calc["list_cost"], calc["pct"], calc["charged"],
+                jdump(layers), jdump(calc["breakdown"]), client, dur_ms,
+                stream_flag, rid, payer["id"], member["email"] if member else None))
+    return {
+        "rid": rid, "now": now, "model": model, "model_id": model_id, "gid": gid,
+        "reply": reply, "in_tok": in_tok, "out_tok": out_tok,
+        "cache_read": cache_read, "cache_write": cache_write,
+        "calc": calc, "layers": layers, "proto": proto, "key": key,
+    }, None
+
+
 def read_json(h):
     try:
         n = int(h.headers.get("Content-Length", 0))
@@ -1117,6 +1322,19 @@ class Handler(BaseHTTPRequestHandler):
             return serve_file(self, "console.html")
         if path in ("/login", "/login.html"):
             return serve_file(self, "login.html")
+        # P4 公开页面
+        if path in ("/pricing", "/pricing.html"):
+            return serve_file(self, "pricing.html")
+        if path in ("/docs", "/docs.html", "/help"):
+            return serve_file(self, "docs.html")
+        if path in ("/speedtest", "/speedtest.html"):
+            return serve_file(self, "speedtest.html")
+        if path in ("/privacy-policy", "/privacy.html"):
+            return serve_file(self, "privacy.html")
+        if path in ("/refund-policy", "/refund.html"):
+            return serve_file(self, "refund.html")
+        if path in ("/user-agreement", "/terms.html"):
+            return serve_file(self, "terms.html")
         if path == "/app.js":
             return serve_file(self, "app.js")
         if path == "/health":
@@ -1156,11 +1374,57 @@ class Handler(BaseHTTPRequestHandler):
                                  "list_out": pub["list_out"]})
             return send(self, 200, {"object": "list", "data": data})
 
+        # P5 用户名查重（公开）
+        if path == "/api/user/check_username":
+            from urllib.parse import unquote
+            name = unquote(q.get("username", [""])[0]).strip().lower()
+            if not name:
+                return send(self, 400, api_error("缺少 username", "BAD_PARAM"))
+            with LOCK:
+                taken = DB.one("SELECT id FROM users WHERE lower(username)=? OR lower(email)=?", (name, name))
+            return send(self, 200, {"available": not bool(taken), "username": name})
+
+        # P4 公开定价页数据（7 分组双价，无需登录）
+        if path == "/api/pricing":
+            return send(self, 200, {"groups": PRICING_GROUPS,
+                                    "currency": "CNY", "unit": "元 / 百万 token",
+                                    "source": "REA 逆向 heyroute.ai 定价结构"})
+
         # 落地页公开拉价目（无登录）
         if path == "/api/overview" and not auth_user(self):
             with LOCK:
                 return send(self, 200, {"public": True,
                                         "models": [model_public(m) for m in models_all()]})
+
+        # 余额查询 API（API Key 鉴权，须放在登录守卫之前）
+        if path in ("/v1/dashboard/billing/subscription", "/v1/dashboard/billing/usage",
+                    "/api/usage/token/"):
+            with LOCK:
+                key, err = check_key(bearer(self), client_ip(self))
+                if err:
+                    return send_err(self, err)
+                u = DB.one("SELECT * FROM users WHERE id=?", (key["user_id"],))
+                payer_id = u.get("parent_id") or u["id"]
+                payer = DB.one("SELECT balance FROM users WHERE id=?", (payer_id,)) or {"balance": 0}
+                rows = DB.query("""SELECT COALESCE(charged,cost,0) AS charged, ts FROM usage
+                                   WHERE user_id=? OR payer_id=?""", (u["id"], payer_id))
+                total = round(sum(r["charged"] or 0 for r in rows), 8)
+                today0 = cst_now().replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+                today = round(sum(r["charged"] or 0 for r in rows if (r["ts"] or 0) >= today0), 8)
+            if path == "/v1/dashboard/billing/subscription":
+                return send(self, 200, {"object": "billing_subscription", "has_payment_method": True,
+                    "canceled": False, "cancel_at_period_end": False,
+                    "soft_limit_usd": round(payer["balance"] or 0, 2),
+                    "hard_limit_usd": round(payer["balance"] or 0, 2),
+                    "system_hard_limit_usd": round(payer["balance"] or 0, 2),
+                    "access_until": 0, "plan": {"title": "Model Gateway", "id": "gw"}})
+            if path == "/v1/dashboard/billing/usage":
+                return send(self, 200, {"object": "list", "total_usage": round(total * 100, 2),
+                    "data": [{"type": "usage", "amount": round(today * 100, 2),
+                              "timestamp": int(now_ts())}]})
+            return send(self, 200, {"success": True, "message": "", "data": {
+                "total_usage": round(total, 8), "today_usage": round(today, 8),
+                "balance": round(payer["balance"] or 0, 8)}})
 
         user = auth_user(self)
         if not user:
@@ -1176,6 +1440,82 @@ class Handler(BaseHTTPRequestHandler):
                                              "deduct_order": user.get("deduct_order") or "benefits_first",
                                              "is_sub": bool(member),
                                              "parent_email": (payer or {}).get("email") if member else None}})
+
+        # ---- P7 企业版 / 运营层通用记录
+        if path in ("/api/enterprise/customers", "/api/enterprise/credits", "/api/enterprise/logs",
+                    "/api/enterprise/usage", "/api/enterprise/bills", "/api/enterprise/quote",
+                    "/api/analytics", "/api/marketing/dashboard", "/api/agent-ops",
+                    "/api/deployment", "/api/edge-pool", "/api/service-status",
+                    "/api/support/admin/conversations"):
+            tmap = {"/api/enterprise/customers":"customer", "/api/enterprise/credits":"enterprise_credit",
+                    "/api/enterprise/logs":"enterprise_log", "/api/enterprise/usage":"enterprise_usage",
+                    "/api/enterprise/bills":"enterprise_bill", "/api/enterprise/quote":"quote",
+                    "/api/analytics":"analytics", "/api/marketing/dashboard":"marketing",
+                    "/api/agent-ops":"agent_ops", "/api/deployment":"deployment",
+                    "/api/edge-pool":"edge_pool", "/api/service-status":"service_status",
+                    "/api/support/admin/conversations":"support_conv"}
+            typ = tmap[path]
+            with LOCK:
+                rows = DB.query("SELECT id,type,title,payload,status,created FROM ops_records WHERE user_id=? AND type=? ORDER BY created DESC LIMIT 200",(uid,typ))
+            items=[]
+            for r in rows:
+                d=dict(r); d["payload"]=jload(d.get("payload"),{}); items.append(d)
+            stat = None
+            if typ in ("analytics","marketing","enterprise_usage"):
+                stat = {"total_calls": sum((x["payload"] or {}).get("calls",0) for x in items),
+                        "total_cost": round(sum((x["payload"] or {}).get("cost",0) for x in items),8),
+                        "records": len(items)}
+            return send(self, 200, {"type":typ, "items":items, "stats":stat})
+
+        # ---- P6 渠道深度：路由 / 上游 / Key 池
+        if path == "/api/channel/routing":
+            with LOCK:
+                rows = DB.query("SELECT id,name,match_model,upstream_id,enabled,priority,created FROM channel_routes WHERE user_id=? ORDER BY priority DESC,created DESC",(uid,))
+            return send(self, 200, {"routes": [dict(r) for r in rows]})
+        if path == "/api/channel/upstream":
+            with LOCK:
+                rows = DB.query("SELECT id,name,base_url,group_id,status,latency_ms,created FROM upstreams WHERE user_id=? ORDER BY created DESC",(uid,))
+            return send(self, 200, {"upstreams": [dict(r) for r in rows]})
+        if path == "/api/channel/key-pools":
+            with LOCK:
+                rows = DB.query("SELECT * FROM key_pools WHERE user_id=? ORDER BY created DESC",(uid,))
+            return send(self, 200, {"pools": [dict(r) for r in rows]})
+        # ---- P6 钱包：人民币 / 应收 / 授信
+        if path == "/api/rmb-wallet":
+            with LOCK:
+                w = DB.one("SELECT balance,frozen,updated FROM rmb_wallet WHERE user_id=?",(uid,)) or {"balance":0,"frozen":0,"updated":None}
+            return send(self, 200, {"wallet": w})
+        if path == "/api/receivables":
+            with LOCK:
+                rows = DB.query("SELECT * FROM receivables WHERE user_id=? ORDER BY created DESC",(uid,))
+            return send(self, 200, {"receivables": [dict(r) for r in rows]})
+        if path == "/api/credit-grants":
+            with LOCK:
+                given = DB.query("SELECT * FROM credit_grants WHERE from_user=? ORDER BY created DESC",(uid,))
+                got = DB.query("SELECT * FROM credit_grants WHERE to_user=? ORDER BY created DESC",(uid,))
+            return send(self, 200, {"granted": [dict(r) for r in given], "received": [dict(r) for r in got]})
+
+        # ---- P5 站内消息
+        if path == "/api/inbox":
+            with LOCK:
+                rows = DB.query("""SELECT id,kind,title,body,read,ref,created FROM inbox
+                                   WHERE user_id=? ORDER BY created DESC LIMIT 100""", (uid,))
+                unread = DB.one("SELECT COUNT(*) AS c FROM inbox WHERE user_id=? AND read=0", (uid,))["c"]
+            return send(self, 200, {"messages": [dict(r) for r in rows], "unread": unread})
+
+        if path == "/api/inbox/unread-count":
+            with LOCK:
+                n = DB.one("SELECT COUNT(*) AS c FROM inbox WHERE user_id=? AND read=0", (uid,))["c"]
+            return send(self, 200, {"unread": n})
+
+        # ---- P5 邮件通知分类偏好
+        if path == "/api/user/self/notify-email-categories":
+            with LOCK:
+                rows = DB.query("SELECT category,enabled FROM notify_prefs WHERE user_id=?", (uid,))
+            prefs = {r["category"]: bool(r["enabled"]) for r in rows}
+            for c in NOTIFY_CATEGORIES:
+                prefs.setdefault(c, True)
+            return send(self, 200, {"categories": NOTIFY_CATEGORIES, "prefs": prefs})
 
         if path == "/api/overview":
             return send(self, 200, overview_payload(uid))
@@ -1395,6 +1735,26 @@ class Handler(BaseHTTPRequestHandler):
         path = p.path
         body = read_json(self)
 
+        # ---------------- P5 注册验证码挑战 / 校验（无需登录）
+        if path == "/api/registration-captcha/challenge":
+            import random
+            a, b = random.randint(2, 9), random.randint(2, 9)
+            cid = "cap_" + uuid.uuid4().hex[:12]
+            with LOCK:
+                DB.execute("INSERT INTO captchas(id,challenge,answer,used,expires,created) VALUES(?,?,?,0,?,?)",
+                           (cid, "%d + %d" % (a, b), str(a + b), now_ts() + 300, now_ts()))
+            return send(self, 200, {"challenge_id": cid, "question": "%d + %d = ?" % (a, b),
+                                    "expires_in": 300, "notice": "本地演示验证码：请计算题目答案"})
+
+        if path == "/api/registration-captcha/verify":
+            cid = str(body.get("challenge_id") or "")
+            ans = str(body.get("answer") or "").strip()
+            with LOCK:
+                row = DB.one("SELECT * FROM captchas WHERE id=?", (cid,))
+                if not row or row["expires"] < now_ts() or row["answer"] != ans:
+                    return send(self, 400, api_error("验证码错误或已过期", "CAPTCHA_INVALID"))
+            return send(self, 200, {"ok": True, "captcha_token": "ok:" + cid})
+
         # ---------------- 注册（无需登录）
         if path == "/api/auth/register":
             email = str(body.get("email", "")).strip().lower()
@@ -1408,10 +1768,21 @@ class Handler(BaseHTTPRequestHandler):
                 return send(self, 400, {"error": {"message": "两次输入的密码不一致", "code": "PASSWORD_MISMATCH"}})
             invite_tok = str(body.get("invite") or "").strip()
             ref_code = str(body.get("ref") or "").strip().upper()
+            username = str(body.get("username") or "").strip().lower()[:32]
+            cap_tok = str(body.get("captcha_token") or "").strip()
+            if cap_tok.startswith("ok:"):
+                with LOCK:
+                    crow = DB.one("SELECT * FROM captchas WHERE id=?", (cap_tok[3:],))
+                    if not crow or crow["used"] or crow["expires"] < now_ts():
+                        return send(self, 400, api_error("验证码已失效", "CAPTCHA_INVALID"))
+                with LOCK:
+                    DB.execute("UPDATE captchas SET used=1 WHERE id=?", (cap_tok[3:],))
             now = now_ts()
             with LOCK:
                 if DB.one("SELECT id FROM users WHERE email=?", (email,)):
                     return send(self, 409, {"error": {"message": "该邮箱已注册", "code": "DUPLICATE"}})
+                if username and DB.one("SELECT id FROM users WHERE lower(username)=?", (username,)):
+                    return send(self, 409, api_error("用户名已被占用", "USERNAME_TAKEN"))
                 parent_id = None
                 referred_by = None
                 notice = SIGNUP_NOTICE
@@ -1445,6 +1816,12 @@ class Handler(BaseHTTPRequestHandler):
                 token = "sess-" + uuid.uuid4().hex
                 DB.execute("INSERT INTO sessions(token,user_id,created) VALUES(?,?,?)",
                            (token, uid, now))
+                if username:
+                    DB.execute("UPDATE users SET username=? WHERE id=?", (username, uid))
+                DB.execute("""INSERT INTO inbox(id,user_id,kind,title,body,read,created)
+                              VALUES(?,?,?,?,?,0,?)""",
+                           ("in_" + uuid.uuid4().hex[:12], uid, "welcome", "欢迎使用模型网关",
+                            "你的账号已开通，赠送 ¥88 体验金和 ¥8 新人体验券。创建 API Key 即可开始调用。", now))
             return send(self, 200, {"ok": True, "token": token,
                 "user": {"id": uid, "email": email, "balance": 0.0 if parent_id else SIGNUP_BONUS,
                          "is_sub": bool(parent_id)},
@@ -1513,85 +1890,13 @@ class Handler(BaseHTTPRequestHandler):
 
         # ---------------- 网关核心：聊天补全（API Key 鉴权）
         if path == "/v1/chat/completions":
-            rid = self._rid
-            raw = bearer(self)
             with LOCK:
-                key, err = check_key(raw, client_ip(self))
+                ctx, err = gateway_call(self, body, "chat")
                 if err:
-                    record_error(key, body.get("model") or "", err, rid)
-                    return send_err(self, err, rid)
-                model_id = str(body.get("model") or "")
-                model = model_by_id(model_id)
-                gid = key.get("group_id") or "standard"
-                if not model or model["group_id"] != gid:
-                    err = (404, "model_not_found",
-                           "Model not found for this token's group: %s" % (model_id or "(empty)"))
-                    record_error(key, model_id, err, rid)
-                    return send_err(self, err, rid)
-                allow = jload(key.get("allow_models"), None)
-                if allow and model_id not in allow:
-                    err = (403, "model_not_allowed_for_key",
-                           "Model %s is not allowed for this API key (allowed: %s)"
-                           % (model_id, ", ".join(allow)))
-                    record_error(key, model_id, err, rid)
-                    return send_err(self, err, rid)
-                # 子账户：由主账号付费，受主账号开关 + 成员消费封顶约束
-                payer, member = billing_context(key["user_id"])
-                if member:
-                    if not payer or payer["status"] != "active":
-                        err = (403, "account_disabled", "The master account is disabled")
-                        record_error(key, model_id, err, rid)
-                        return send_err(self, err, rid)
-                    if not payer.get("sub_enabled"):
-                        err = (403, "sub_accounts_disabled",
-                               "Sub-accounts are disabled on the master account")
-                        record_error(key, model_id, err, rid)
-                        return send_err(self, err, rid)
-                    if member.get("spend_cap") is not None:
-                        mspent = member_spent(member["id"])
-                        if mspent >= member["spend_cap"] - 1e-12:
-                            err = (402, "member_quota_exhausted",
-                                   "Sub-account spending cap reached (¥%.4f / ¥%.4f)"
-                                   % (mspent, member["spend_cap"]))
-                            record_error(key, model_id, err, rid)
-                            return send_err(self, err, rid)
-                now = now_ts()
-                recent = DB.query("SELECT id FROM usage WHERE key_tail=? AND ts>? AND ok=1",
-                                  (key["tail"], now - 60))
-                if len(recent) >= 20:
-                    err = (429, "rate_limit_exceeded", "Rate limit exceeded (20/min)")
-                    return send_err(self, err, rid)
-
-                msgs = body.get("messages") or []
-                reply, in_tok, out_tok = mock_completion(model_id, msgs)
-                # 模拟缓存：多轮对话命中 50% 缓存读；单轮按 10% 写入缓存
-                if len(msgs) >= 3:
-                    cache_read, cache_write = in_tok // 2, 0
-                else:
-                    cache_read, cache_write = 0, in_tok // 10
-                calc = compute_cost(model, in_tok, out_tok, cache_read, cache_write)
-                layers = deduct_balance(payer["id"], gid, calc["charged"], now)
-                if layers is None:
-                    err = (402, "insufficient_user_quota",
-                           ("Insufficient balance on the master account: this request costs ¥%.6f"
-                            if member else "Insufficient balance: this request costs ¥%.6f") % calc["charged"])
-                    record_error(key, model_id, err, rid, now)
-                    return send_err(self, err, rid)
-
-                DB.execute("UPDATE api_keys SET spent=COALESCE(spent,0)+? WHERE id=?",
-                           (calc["charged"], key["id"]))
-                dur_ms = max(1, int((time.time() - now) * 1000))
-                client = str(body.get("client") or self.headers.get("X-Client-Name") or "api")[:40]
-                stream_flag = 1 if body.get("stream") else 0
-                DB.execute("""INSERT INTO usage(id,ts,user_id,key_tail,model,in_tok,out_tok,cost,ok,
-                              key_id,group_id,cache_read,cache_write,list_cost,discount,charged,
-                              layers,breakdown,client,dur_ms,stream,request_id,err,payer_id,member_email)
-                              VALUES(?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?,?)""",
-                           (uuid.uuid4().hex, now, key["user_id"], key["tail"], model_id,
-                            in_tok, out_tok, calc["charged"], key["id"], gid,
-                            cache_read, cache_write, calc["list_cost"], calc["pct"], calc["charged"],
-                            jdump(layers), jdump(calc["breakdown"]), client, dur_ms,
-                            stream_flag, rid, payer["id"], member["email"] if member else None))
+                    return send_err(self, err)
+                rid, now, model, model_id, gid = ctx["rid"], ctx["now"], ctx["model"], ctx["model_id"], ctx["gid"]
+                reply, in_tok, out_tok = ctx["reply"], ctx["in_tok"], ctx["out_tok"]
+                calc, layers, cache_read = ctx["calc"], ctx["layers"], ctx["cache_read"]
             return send(self, 200, {
                 "id": "chatcmpl-" + rid[-12:], "object": "chat.completion",
                 "created": int(now), "model": model_id,
@@ -1606,6 +1911,129 @@ class Handler(BaseHTTPRequestHandler):
                 "_notice": "本地模拟响应·未连接真实模型 | 本次实扣 ¥%.6f（标价 ¥%.6f × 分组折扣 %.0f%%）"
                            % (calc["charged"], calc["list_cost"], calc["pct"] * 100),
             })
+
+        # ================= P3 多协议端点（共用 gateway_call 计费内核）=================
+        # OpenAI Responses API：/v1/responses
+        if path in ("/v1/responses", "/v1/responses/"):
+            with LOCK:
+                ctx, err = gateway_call(self, body, "responses")
+                if err:
+                    return send_err(self, err)
+            out = [{"type": "message", "id": "msg_" + ctx["rid"][-12:], "status": "completed",
+                    "role": "assistant",
+                    "content": [{"type": "output_text", "text": ctx["reply"],
+                                 "annotations": [], "logprobs": []}]}]
+            return send(self, 200, {
+                "id": "resp_" + ctx["rid"][-12:], "object": "response",
+                "created_at": int(ctx["now"]), "status": "completed",
+                "model": ctx["model_id"], "output": out,
+                "parallel_tool_calls": True, "tool_choice": "auto", "tools": [],
+                "usage": {"input_tokens": ctx["in_tok"], "output_tokens": ctx["out_tok"],
+                          "total_tokens": ctx["in_tok"] + ctx["out_tok"],
+                          "input_tokens_details": {"cached_tokens": ctx["cache_read"]},
+                          "output_tokens_details": {"reasoning_tokens": 0}},
+                "_billing": billing_public(ctx),
+            })
+
+        # Anthropic Messages API：/v1/messages（兼容 x-api-key）
+        if path in ("/v1/messages", "/v1/messages/", "/v1/messages/count_tokens"):
+            raw = self.headers.get("X-API-Key") or bearer(self)
+            # gateway_call 用 bearer()，临时把 x-api-key 塞进 Authorization
+            if not bearer(self) and raw:
+                self.headers["Authorization"] = "Bearer " + raw
+            if path.endswith("/count_tokens"):
+                with LOCK:
+                    ctx, err = gateway_call(self, body, "messages")
+                    if err:
+                        return send_err(self, err)
+                return send(self, 200, {"input_tokens": ctx["in_tok"] + ctx["cache_read"],
+                                        "_notice": "计数已计入用量（演示）"})
+            with LOCK:
+                ctx, err = gateway_call(self, body, "messages")
+                if err:
+                    return send_err(self, err)
+            return send(self, 200, {
+                "id": "msg_" + ctx["rid"][-12:], "type": "message", "role": "assistant",
+                "model": ctx["model_id"],
+                "content": [{"type": "text", "text": ctx["reply"]}],
+                "stop_reason": "end_turn", "stop_sequence": None,
+                "usage": {"input_tokens": ctx["in_tok"], "output_tokens": ctx["out_tok"],
+                          "cache_creation_input_tokens": ctx["cache_write"],
+                          "cache_read_input_tokens": ctx["cache_read"]},
+                "_billing": billing_public(ctx),
+            })
+
+        # Gemini 原生：/v1beta/models/{model}:generateContent[:streamGenerateContent]
+        if path.startswith("/v1beta/models/") and (":generateContent" in path or ":embedContent" in path):
+            parts = path.split("/")
+            model_seg = parts[3] if len(parts) > 3 else ""
+            model_id = model_seg.split(":")[0]
+            with LOCK:
+                ctx, err = gateway_call(self, body, "gemini", model_override=model_id)
+                if err:
+                    return send_err(self, err)
+            return send(self, 200, {
+                "candidates": [{"content": {"parts": [{"text": ctx["reply"]}], "role": "model"},
+                                "finishReason": "STOP", "index": 0,
+                                "citationMetadata": {"citations": []}}],
+                "usageMetadata": {"promptTokenCount": ctx["in_tok"],
+                                  "cachedContentTokenCount": ctx["cache_read"],
+                                  "candidatesTokenCount": ctx["out_tok"],
+                                  "totalTokenCount": ctx["in_tok"] + ctx["out_tok"]},
+                "modelVersion": ctx["model_id"],
+                "_billing": billing_public(ctx),
+            })
+
+        # 图片生成 / 编辑：/v1/images/generations、/v1/images/edits
+        if path in ("/v1/images/generations", "/v1/images/edits"):
+            with LOCK:
+                ctx, err = gateway_call(self, body, "images")
+                if err:
+                    return send_err(self, err)
+            n = max(1, min(4, int(body.get("n") or 1)))
+            return send(self, 200, {
+                "created": int(ctx["now"]),
+                "data": [{"b64_json": base64.b64encode(
+                    ("[mock-image:%s#%d] %s" % (ctx["model_id"], i, ctx["reply"])).encode()).decode(),
+                          "revised_prompt": str(body.get("prompt") or "")[:200]} for i in range(n)],
+                "_billing": billing_public(ctx),
+                "_notice": "本地模拟图片（未连接真实绘图模型）",
+            })
+
+        # 视频生成：/v1/videos/generations
+        if path in ("/v1/videos/generations", "/v1/videos"):
+            with LOCK:
+                ctx, err = gateway_call(self, body, "videos")
+                if err:
+                    return send_err(self, err)
+            return send(self, 200, {
+                "id": "vid_" + ctx["rid"][-12:], "object": "video.generation",
+                "status": "completed", "model": ctx["model_id"],
+                "data": [{"url": "/v1/videos/mock-%s.mp4" % ctx["rid"][-8:],
+                          "description": ctx["reply"][:200]}],
+                "_billing": billing_public(ctx),
+                "_notice": "本地模拟视频（未连接真实视频模型）",
+            })
+
+        # SSE 流式对话：/v1/chat/completions 的 stream=1 已在上面走非流式；
+        # 独立的 /v1/stream/chat/completions 走 SSE 分块返回
+        if path in ("/v1/stream/chat/completions",):
+            with LOCK:
+                ctx, err = gateway_call(self, body, "stream")
+                if err:
+                    return send_err(self, err)
+            reply, rid, mid = ctx["reply"], ctx["rid"], ctx["model_id"]
+            chunks = [reply[i:i+12] for i in range(0, len(reply), 12)] or [""]
+            lines = []
+            for i, piece in enumerate(chunks):
+                delta = {"role": "assistant", "content": piece} if i == 0 else {"content": piece}
+                obj = {"id": "chatcmpl-" + rid[-12:], "object": "chat.completion.chunk",
+                       "created": int(ctx["now"]), "model": mid,
+                       "choices": [{"index": 0, "delta": delta,
+                                    "finish_reason": "stop" if i == len(chunks) - 1 else None}]}
+                lines.append("data: " + json.dumps(obj, ensure_ascii=False) + "\n\n")
+            lines.append("data: [DONE]\n\n")
+            return send(self, 200, "".join(lines), "text/event-stream; charset=utf-8")
 
         # ---------------- 管理员：批量生成兑换码（X-Admin-Token = BACKUP_TOKEN）
         if path == "/api/admin/redeem/gen":
@@ -1671,6 +2099,172 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 DB.execute("DELETE FROM sessions WHERE token=?", (token,))
             return send(self, 200, {"ok": True})
+
+        # ---- P7 企业版 / 运营层通用写入
+        if path.startswith("/api/enterprise/") or path in ("/api/analytics","/api/marketing/dashboard",
+                "/api/agent-ops","/api/deployment","/api/edge-pool","/api/service-status",
+                "/api/support/admin/conversations"):
+            if is_sub: return send(self,403,api_error("子账户不能管理企业/运营数据","SUB_ACCOUNT_FORBIDDEN"))
+            tmap={"/api/enterprise/customers":"customer","/api/enterprise/credits":"enterprise_credit",
+                  "/api/enterprise/logs":"enterprise_log","/api/enterprise/usage":"enterprise_usage",
+                  "/api/enterprise/bills":"enterprise_bill","/api/enterprise/quote":"quote",
+                  "/api/analytics":"analytics","/api/marketing/dashboard":"marketing",
+                  "/api/agent-ops":"agent_ops","/api/deployment":"deployment",
+                  "/api/edge-pool":"edge_pool","/api/service-status":"service_status",
+                  "/api/support/admin/conversations":"support_conv"}
+            typ=tmap.get(path)
+            if not typ: return send(self,404,api_error("未知类型","NOT_FOUND"))
+            action=str(body.get("action") or "add"); rid=str(body.get("id") or "")
+            with LOCK:
+                if action in ("delete","resolve","close") and rid:
+                    DB.execute("UPDATE ops_records SET status=? WHERE id=? AND user_id=?",
+                               ("deleted" if action=="delete" else "resolved",rid,uid))
+                    return send(self,200,{"ok":True})
+                oid="op_"+uuid.uuid4().hex[:10]
+                title=str(body.get("title") or typ)[:120]
+                payload=body.get("payload") if isinstance(body.get("payload"),dict) else {k:v for k,v in body.items() if k not in ("title","action","id")}
+                DB.execute("INSERT INTO ops_records(id,user_id,type,title,payload,status,created) VALUES(?,?,?,?,?,?,?)",
+                           (oid,uid,typ,title,jdump(payload),str(body.get("status") or "active"),now_ts()))
+            return send(self,200,{"ok":True,"id":oid,"type":typ})
+
+        # ---- P6 渠道路由 / 上游 / Key 池 管理
+        if path in ("/api/channel/routing", "/api/channel/upstream", "/api/channel/key-pools"):
+            if is_sub:
+                return send(self, 403, api_error("子账户不能管理渠道", "SUB_ACCOUNT_FORBIDDEN"))
+            action = str(body.get("action") or "add")
+            rid = str(body.get("id") or "")
+            if path == "/api/channel/routing":
+                table = "channel_routes"
+                if action == "delete" and rid:
+                    with LOCK: DB.execute("DELETE FROM channel_routes WHERE id=? AND user_id=?",(rid,uid))
+                    return send(self, 200, {"ok":True})
+                if action == "toggle" and rid:
+                    with LOCK: DB.execute("UPDATE channel_routes SET enabled=1-enabled WHERE id=? AND user_id=?",(rid,uid))
+                    return send(self, 200, {"ok":True})
+                name=str(body.get("name") or "route"); match=str(body.get("match_model") or "*")
+                up=str(body.get("upstream_id") or ""); pri=int(body.get("priority") or 0)
+                with LOCK:
+                    oid="rt_"+uuid.uuid4().hex[:10]
+                    DB.execute("INSERT INTO channel_routes(id,user_id,name,match_model,upstream_id,enabled,priority,created) VALUES(?,?,?,?,?,1,?,?)",
+                               (oid,uid,name,match,up,pri,now_ts()))
+                return send(self,200,{"ok":True,"id":oid})
+            if path == "/api/channel/upstream":
+                if action == "delete" and rid:
+                    with LOCK: DB.execute("DELETE FROM upstreams WHERE id=? AND user_id=?",(rid,uid))
+                    return send(self, 200, {"ok":True})
+                name=str(body.get("name") or "upstream"); base=str(body.get("base_url") or "").rstrip("/")
+                apikey=str(body.get("api_key") or ""); g=str(body.get("group_id") or "standard")
+                if not base.startswith(("http://","https://")):
+                    return send(self,400,api_error("base_url 必须以 http(s):// 开头","BAD_URL"))
+                with LOCK:
+                    oid="up_"+uuid.uuid4().hex[:10]
+                    kh=hashlib.sha256(apikey.encode()).hexdigest()[:16] if apikey else None
+                    DB.execute("INSERT INTO upstreams(id,user_id,name,base_url,api_key_hash,group_id,status,created) VALUES(?,?,?,?,?,?, 'active',?)",
+                               (oid,uid,name,base,kh,g,now_ts()))
+                return send(self,200,{"ok":True,"id":oid,"notice":"API Key 只存哈希，不回显"})
+            # key-pools
+            if action == "delete" and rid:
+                with LOCK: DB.execute("DELETE FROM key_pools WHERE id=? AND user_id=?",(rid,uid))
+                return send(self,200,{"ok":True})
+            name=str(body.get("name") or "pool"); g=str(body.get("group_id") or "standard")
+            total=max(1,min(1000,int(body.get("total") or 10)))
+            with LOCK:
+                oid="kp_"+uuid.uuid4().hex[:10]
+                DB.execute("INSERT INTO key_pools(id,user_id,name,group_id,total,used,enabled,created) VALUES(?,?,?,?,?,0,1,?)",
+                           (oid,uid,name,g,total,now_ts()))
+            return send(self,200,{"ok":True,"id":oid})
+
+        # ---- P6 人民币钱包充值（模拟）/ 应收 / 授信
+        if path == "/api/rmb-wallet/topup":
+            if is_sub: return send(self,403,api_error("子账户不能充值","SUB_ACCOUNT_FORBIDDEN"))
+            try: amt=round(float(body.get("amount")),2)
+            except (TypeError,ValueError): return send(self,400,api_error("金额无效","BAD_PARAM"))
+            if amt<=0: return send(self,400,api_error("金额必须为正","BAD_PARAM"))
+            with LOCK:
+                DB.execute("""INSERT INTO rmb_wallet(user_id,balance,frozen,updated) VALUES(?,?,0,?)
+                              ON CONFLICT(user_id) DO UPDATE SET balance=rmb_wallet.balance+excluded.balance,updated=excluded.updated""",
+                           (uid,amt,now_ts()))
+                w=DB.one("SELECT balance FROM rmb_wallet WHERE user_id=?",(uid,))
+            return send(self,200,{"ok":True,"balance":round(w["balance"],2),"notice":"模拟充值，未扣真钱"})
+        if path == "/api/receivables":
+            if is_sub: return send(self,403,api_error("子账户不能管理应收","SUB_ACCOUNT_FORBIDDEN"))
+            action=str(body.get("action") or "add"); rid=str(body.get("id") or "")
+            with LOCK:
+                if action=="settle" and rid:
+                    DB.execute("UPDATE receivables SET status='paid' WHERE id=? AND user_id=?",(rid,uid))
+                    return send(self,200,{"ok":True})
+                if action=="delete" and rid:
+                    DB.execute("DELETE FROM receivables WHERE id=? AND user_id=?",(rid,uid))
+                    return send(self,200,{"ok":True})
+                customer=str(body.get("customer") or "")[:80]
+                try: amt=round(float(body.get("amount")),2)
+                except (TypeError,ValueError): return send(self,400,api_error("金额无效","BAD_PARAM"))
+                oid="rc_"+uuid.uuid4().hex[:10]
+                DB.execute("INSERT INTO receivables(id,user_id,customer,amount,status,created) VALUES(?,?,?,?,'pending',?)",
+                           (oid,uid,customer,amt,now_ts()))
+            return send(self,200,{"ok":True,"id":oid})
+        if path == "/api/credit-grants":
+            if is_sub: return send(self,403,api_error("子账户不能发放授信","SUB_ACCOUNT_FORBIDDEN"))
+            email=str(body.get("email") or "").strip().lower()
+            try: amt=round(float(body.get("amount")),2)
+            except (TypeError,ValueError): return send(self,400,api_error("金额无效","BAD_PARAM"))
+            if amt<=0: return send(self,400,api_error("金额必须为正","BAD_PARAM"))
+            with LOCK:
+                target=DB.one("SELECT id,email FROM users WHERE email=?",(email,))
+                if not target or target["id"]==uid:
+                    return send(self,400,api_error("目标用户不存在或不能给自己发放","NO_TARGET"))
+                oid="cg_"+uuid.uuid4().hex[:10]
+                DB.execute("INSERT INTO credit_grants(id,from_user,to_user,amount,note,created) VALUES(?,?,?,?,?,?)",
+                           (oid,uid,target["id"],amt,str(body.get("note") or "")[:200],now_ts()))
+                DB.execute("UPDATE users SET balance=COALESCE(balance,0)+? WHERE id=?",(amt,target["id"]))
+                DB.execute("""INSERT INTO inbox(id,user_id,kind,title,body,read,created) VALUES(?,?,?,?,?,0,?)""",
+                           ("in_"+uuid.uuid4().hex[:12],target["id"],"credit","收到授信额度",
+                            "你收到 ¥%.2f 授信额度：%s"%(amt,str(body.get("note") or "")[:120]),now_ts()))
+            return send(self,200,{"ok":True,"id":oid,"to":target["email"],"amount":amt})
+
+        # ---- P5 站内消息已读
+        if path in ("/api/user/inbox/read", "/api/user/inbox/read-all"):
+            mid = str(body.get("id") or "")
+            with LOCK:
+                if path.endswith("read-all"):
+                    DB.execute("UPDATE inbox SET read=1 WHERE user_id=?", (uid,))
+                else:
+                    DB.execute("UPDATE inbox SET read=1 WHERE id=? AND user_id=?", (mid, uid))
+            return send(self, 200, {"ok": True})
+
+        # ---- P5 邮件通知分类偏好（PUT/POST 兼容）
+        if path == "/api/user/self/notify-email-categories":
+            prefs = body.get("prefs") or {}
+            with LOCK:
+                for c in NOTIFY_CATEGORIES:
+                    if c in prefs:
+                        DB.execute("""INSERT INTO notify_prefs(user_id,category,enabled) VALUES(?,?,?)
+                                      ON CONFLICT(user_id,category) DO UPDATE SET enabled=excluded.enabled""",
+                                   (uid, c, 1 if prefs[c] else 0))
+            return send(self, 200, {"ok": True, "prefs": prefs})
+
+        # ---- P5 批量建 Key
+        if path == "/api/token/batch/keys":
+            if is_sub:
+                return send(self, 403, api_error("子账户不能批量创建 Key", "SUB_ACCOUNT_FORBIDDEN"))
+            try:
+                count = max(1, min(20, int(body.get("count") or 5)))
+            except (TypeError, ValueError):
+                count = 5
+            gid = str(body.get("group_id") or "standard")
+            names = str(body.get("prefix") or "batch")
+            quota = body.get("quota")
+            out = []
+            with LOCK:
+                for i in range(count):
+                    raw, h = gen_api_key()
+                    kid = "k_" + uuid.uuid4().hex[:10]
+                    DB.execute("""INSERT INTO api_keys(id,user_id,name,hash,tail,created,group_id,quota,spent)
+                                  VALUES(?,?,?,?,?,?,?,?,0)""",
+                               (kid, uid, "%s-%d" % (names, i + 1), h, raw[-4:], now_ts(), gid, quota))
+                    out.append({"id": kid, "name": "%s-%d" % (names, i + 1), "key": raw, "tail": raw[-4:]})
+            return send(self, 200, {"ok": True, "keys": out,
+                                    "notice": "完整 Key 仅显示这一次，请立即保存"})
 
         # ---- Key 管理
         if path == "/api/key/create":
