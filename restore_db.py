@@ -24,7 +24,9 @@ BASE = os.path.dirname(os.path.abspath(__file__))
 BACKUP_DIR = os.path.join(BASE, "backups")
 LOCAL_DB = os.path.join(BASE, "data", "gateway.db")
 CONFIG_FILE = os.path.join(BASE, "db_config.json")
-TABLES = ["users", "sessions", "api_keys", "usage", "tickets", "sysmeta"]
+TABLES = ["users", "sessions", "api_keys", "usage", "tickets", "ticket_messages", "reset_codes", "sysmeta",
+          "groups", "models", "plans", "orders", "invoices", "sub_invites", "commissions",
+          "payouts", "redeem_codes", "redeem_logs", "checkins"]
 
 
 def get_dsn(force_sqlite=False):

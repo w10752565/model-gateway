@@ -1,30 +1,38 @@
 # -*- coding: utf-8 -*-
 """
-AI 模型聚合网关 · 带用户体系的原型（SQLite 本地 / Postgres 云端双模式）
+AI 模型聚合网关 · 分组计费内核 + 控制台（P0+P1）
 ====================================================================
-逻辑按《产品手册 v1.2》口径实现：注册登录、一个 Key 换 Base URL、按量计费、
-限流、Key 只显尾号、数据按用户隔离。上游模型仍为【本地模拟】，不连真模型。
+按 HeyRoute 的功能结构仿制（自有品牌、中文界面），在原有用户体系原型上升级：
 
-数据库模式（由环境变量 DATABASE_URL 决定）：
-  - 有 DATABASE_URL  → PostgreSQL（Neon 等），真·持久，重启不丢
-  - 无               → 本地 SQLite 文件 data/gateway.db，方便本地自测
+  P0 计费内核
+    - 分组(groups)：决定 Key 能调哪些模型 + 计费折扣（list 价 × 分组百分比）
+    - 模型双价：官方标价 list_in/out/cache_read/cache_write + 本站价 = list × 分组折扣
+    - Key 限制：分组、允许模型范围、IP 白名单(CIDR)、消费封顶、过期时间、启停
+    - 分项计费：Input / Cache read / Cache write / Output 四项 × 单价 × 分组折扣
+    - 四层余额：体验券 → 月卡(每日额度 CST 0 点重置) → 7天卡(池) → 钱包，可切「钱包优先」
+    - 订单 / 发票（原型均为模拟：不接真支付）
+  P1 控制台
+    总览 / API Key / API 用量 / 用量日志(成本明细展开) / 充值·账单·发票 / 工单 / 账户设置
 
-两套凭证（互不混淆）：
-  - 登录 token（sess- 开头）→ 进控制台 /api/*，存浏览器 localStorage
-  - API Key（sk- 开头）     → 给 SDK 调 /v1/*，关联到某用户，扣该用户余额
+上游模型仍为【本地模拟】，不连真模型、不扣真钱。
+数据库双模式同前：有 DATABASE_URL → PostgreSQL；否则 data/gateway.db（SQLite）。
 
 启动：python server.py         本地  http://127.0.0.1:8765/
       RENDER=1 PORT=10000     云端  绑定 0.0.0.0
 """
+import ipaddress
 import json
 import os
+import re
 import time
 import uuid
 import hashlib
 import threading
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+
 try:
     import mailer
 except Exception:
@@ -39,7 +47,71 @@ DB_FILE = os.path.join(DATA_DIR, "gateway.db")
 DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
 LOCK = threading.RLock()
 PBKDF2_ROUNDS = 100000
-SIGNUP_BONUS = 88.00                     # 注册体验金（对应手册 D3）
+CST = timezone(timedelta(hours=8))
+
+SIGNUP_BONUS = 88.00                     # 注册体验金（钱包）
+VOUCHER_BONUS = 8.00                     # 新人体验券（仅标准分组可用，30 天有效）
+VOUCHER_DAYS = 30
+SIGNUP_NOTICE = "已赠送体验金 %.2f 元 + ¥%.0f 新人体验券（标准分组专用）" % (SIGNUP_BONUS, VOUCHER_BONUS)
+
+ALL_TABLES = ["users", "sessions", "api_keys", "usage", "tickets", "reset_codes",
+              "sysmeta", "groups", "models", "plans", "orders", "invoices",
+              "sub_invites", "ticket_messages", "commissions", "payouts",
+              "redeem_codes", "redeem_logs", "checkins"]
+
+# ---------------------------------------------------------------- P2 商业化参数
+TICKET_CATEGORIES = ["配额、计费与退款", "API 与模型调用", "Key 与账户",
+                     "子账户与团队", "推广与佣金", "其他"]
+TICKET_PRIORITIES = ["普通", "高", "紧急"]
+# 推广等级：按「有效付费用户数」(被推荐人至少有一笔已支付订单) 决定佣金比例
+REFERRAL_LEVELS = [
+    ("L1", "推广员",   0.10, 0),
+    ("L2", "金牌推广", 0.15, 3),
+    ("L3", "城市合伙人", 0.20, 10),
+]
+REFERRAL_MIN_WITHDRAW = 1.0
+# 每日签到：基础 ¥0.10，连续第 7 天（及每满 7 天）额外 ¥0.50
+CHECKIN_BASE = 0.10
+CHECKIN_WEEK_BONUS = 0.50
+REDEEM_KINDS = ("wallet", "voucher", "weekly", "monthly")
+ADMIN_TOKEN = os.environ.get("BACKUP_TOKEN", "gw-backup-2026-claw")
+PORT_GUESS = int(os.environ.get("PORT") or "8765")
+
+# ---------------------------------------------------------------- 分组 / 模型种子
+# pct = 本站价 ÷ 官方标价（0.5 即「标价 5 折」）
+GROUP_SEED = [
+    ("standard", "标准分组", 0.50, "国产通用大模型 · 标价 5 折", 1),
+    ("fast",     "高速分组", 0.35, "编程 / Agent 低延迟线 · 标价 3.5 折", 2),
+    ("claude",   "Claude 分组", 0.20, "Claude 系列 · 标价 2 折", 3),
+    ("gpt",      "GPT 分组", 0.25, "GPT / o 系列推理 · 标价 2.5 折", 4),
+]
+
+# (id, 显示名, 厂商, 分组, 标价入 ¥/1M, 标价出 ¥/1M, 备注)
+# 缓存价按通例推导：cache_read = 标价入 × 10%，cache_write = 标价入 × 125%
+MODEL_SEED = [
+    ("deepseek-chat",   "DeepSeek V3",       "深度求索",   "standard", 2.0,   8.0,   "通用高性价比"),
+    ("glm-4-plus",      "GLM-4-Plus",        "智谱 AI",    "standard", 5.0,   5.0,   "均衡旗舰"),
+    ("qwen-plus",       "通义千问 Plus",      "阿里云",     "standard", 4.0,   12.0,  "长文本均衡"),
+    ("moonshot-v1-8k",  "Kimi 8K",           "月之暗面",   "standard", 12.0,  12.0,  "长上下文"),
+    ("deepseek-v3-fast", "DeepSeek V3 高速",   "深度求索",   "fast",     2.4,   9.6,   "低延迟编码"),
+    ("qwen-coder-plus", "Qwen Coder Plus",   "阿里云",     "fast",     6.0,   24.0,  "代码专精"),
+    ("glm-4-flash",     "GLM-4-Flash 高速",   "智谱 AI",    "fast",     1.0,   4.0,   "极速轻量"),
+    ("claude-sonnet-4-5", "Claude Sonnet 4.5", "Anthropic", "claude",   21.6,  108.0, "均衡编码"),
+    ("claude-opus-4-5", "Claude Opus 4.5",   "Anthropic",  "claude",   108.0, 540.0, "旗舰推理"),
+    ("gpt-5",           "GPT-5",             "OpenAI",     "gpt",      18.0,  72.0,  "旗舰推理"),
+    ("gpt-5-mini",      "GPT-5 mini",        "OpenAI",     "gpt",      3.6,   14.4,  "轻量推理"),
+    ("o4-mini",         "o4-mini",           "OpenAI",     "gpt",      8.0,   32.0,  "推理专精"),
+]
+
+# ---------------------------------------------------------------- 商品目录（模拟支付）
+PRODUCTS = {
+    "weekly":        {"kind": "weekly",  "name": "7天卡",     "price": 39.0,  "credit": 60.0,  "days": 7,  "daily": None},
+    "monthly_basic": {"kind": "monthly", "name": "月卡·标准", "price": 99.0,  "credit": 150.0, "days": 30, "daily": 5.0},
+    "monthly_pro":   {"kind": "monthly", "name": "月卡·进阶", "price": 199.0, "credit": 320.0, "days": 30, "daily": 12.0},
+}
+TOPUP_METHODS = ["alipay", "wechat", "stripe", "crypto"]
+METHOD_NAMES = {"alipay": "支付宝", "wechat": "微信支付", "stripe": "银行卡(Stripe)", "crypto": "加密货币 USDT"}
+DEDUCT_ORDERS = ("benefits_first", "wallet_first")
 
 # ---------------------------------------------------------------- Postgres 驱动（可选）
 _psycopg = None
@@ -51,42 +123,138 @@ try:
 except Exception:
     _psycopg = None
 
-# ---------------------------------------------------------------- 模拟模型目录
-MODELS = [
-    {"id": "deepseek-chat",  "name": "DeepSeek V3",   "vendor": "深度求索",
-     "official_in": 2.0,  "official_out": 8.0,  "price_in": 1.0,  "price_out": 4.0},
-    {"id": "glm-4-plus",     "name": "GLM-4-Plus",    "vendor": "智谱 AI",
-     "official_in": 5.0,  "official_out": 5.0,  "price_in": 2.5,  "price_out": 2.5},
-    {"id": "moonshot-v1-8k", "name": "Kimi 8K",       "vendor": "月之暗面",
-     "official_in": 12.0, "official_out": 12.0, "price_in": 6.0,  "price_out": 6.0},
-    {"id": "qwen-plus",      "name": "通义千问 Plus", "vendor": "阿里云",
-     "official_in": 4.0,  "official_out": 12.0, "price_in": 1.6,  "price_out": 4.8},
-]
-
 # ---------------------------------------------------------------- 存储层（双模式）
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS users (
          id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL,
          pw_hash TEXT NOT NULL, salt TEXT NOT NULL,
-         balance REAL NOT NULL DEFAULT 0, created TEXT, status TEXT NOT NULL DEFAULT 'active')""",
+         balance REAL NOT NULL DEFAULT 0, created TEXT, status TEXT NOT NULL DEFAULT 'active',
+         deduct_order TEXT NOT NULL DEFAULT 'benefits_first',
+         parent_id TEXT, is_sub INTEGER NOT NULL DEFAULT 0, spend_cap REAL,
+         sub_enabled INTEGER NOT NULL DEFAULT 0,
+         referral_code TEXT, referred_by TEXT, partner INTEGER NOT NULL DEFAULT 0,
+         commission_balance REAL NOT NULL DEFAULT 0, total_commission REAL NOT NULL DEFAULT 0)""",
     """CREATE TABLE IF NOT EXISTS sessions (
          token TEXT PRIMARY KEY, user_id TEXT NOT NULL, created REAL NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS api_keys (
          id TEXT PRIMARY KEY, user_id TEXT NOT NULL, name TEXT,
          hash TEXT NOT NULL, tail TEXT NOT NULL, created TEXT,
-         revoked INTEGER NOT NULL DEFAULT 0, quota REAL)""",
+         revoked INTEGER NOT NULL DEFAULT 0, quota REAL,
+         group_id TEXT NOT NULL DEFAULT 'standard', allow_models TEXT, ip_allow TEXT,
+         spent REAL NOT NULL DEFAULT 0, expires REAL, enabled INTEGER NOT NULL DEFAULT 1)""",
     """CREATE TABLE IF NOT EXISTS usage (
          id TEXT PRIMARY KEY, ts REAL NOT NULL, user_id TEXT NOT NULL,
          key_tail TEXT, model TEXT, in_tok INTEGER, out_tok INTEGER,
-         cost REAL, ok INTEGER)""",
+         cost REAL, ok INTEGER,
+         key_id TEXT, group_id TEXT, cache_read INTEGER DEFAULT 0, cache_write INTEGER DEFAULT 0,
+         list_cost REAL, discount REAL, charged REAL, layers TEXT, breakdown TEXT,
+         client TEXT, dur_ms INTEGER, stream INTEGER DEFAULT 0, request_id TEXT, err TEXT,
+         payer_id TEXT, member_email TEXT)""",
     """CREATE TABLE IF NOT EXISTS tickets (
          id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT,
-         status TEXT, created TEXT)""",
+         status TEXT, created TEXT, category TEXT, priority TEXT,
+         updated REAL, closed_at REAL)""",
+    """CREATE TABLE IF NOT EXISTS ticket_messages (
+         id TEXT PRIMARY KEY, ticket_id TEXT NOT NULL, sender TEXT NOT NULL,
+         body TEXT, created REAL, email_sent INTEGER NOT NULL DEFAULT 0, email_note TEXT)""",
+    """CREATE TABLE IF NOT EXISTS sub_invites (
+         id TEXT PRIMARY KEY, owner_id TEXT NOT NULL, token TEXT UNIQUE NOT NULL, name TEXT,
+         max_uses INTEGER NOT NULL DEFAULT 1, used INTEGER NOT NULL DEFAULT 0,
+         expires REAL, active INTEGER NOT NULL DEFAULT 1, created REAL)""",
+    """CREATE TABLE IF NOT EXISTS commissions (
+         id TEXT PRIMARY KEY, partner_id TEXT NOT NULL, buyer_id TEXT, order_id TEXT,
+         order_pay REAL, rate REAL, amount REAL, created REAL)""",
+    """CREATE TABLE IF NOT EXISTS payouts (
+         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, amount REAL NOT NULL,
+         account TEXT, status TEXT NOT NULL DEFAULT 'pending', created REAL, done_at REAL)""",
+    """CREATE TABLE IF NOT EXISTS redeem_codes (
+         code TEXT PRIMARY KEY, kind TEXT NOT NULL, value REAL NOT NULL DEFAULT 0, days INTEGER,
+         daily REAL, scope_group TEXT, max_uses INTEGER NOT NULL DEFAULT 1,
+         used INTEGER NOT NULL DEFAULT 0, expires REAL, batch TEXT, created REAL)""",
+    """CREATE TABLE IF NOT EXISTS redeem_logs (
+         id TEXT PRIMARY KEY, code TEXT NOT NULL, user_id TEXT NOT NULL, kind TEXT,
+         value REAL, created REAL)""",
+    """CREATE TABLE IF NOT EXISTS checkins (
+         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, date TEXT NOT NULL,
+         amount REAL NOT NULL DEFAULT 0, streak INTEGER NOT NULL DEFAULT 1, ts REAL)""",
     """CREATE TABLE IF NOT EXISTS reset_codes (
          email TEXT NOT NULL, code TEXT NOT NULL, expires REAL NOT NULL,
          used INTEGER NOT NULL DEFAULT 0)""",
     """CREATE TABLE IF NOT EXISTS sysmeta (k TEXT PRIMARY KEY, v TEXT)""",
+    """CREATE TABLE IF NOT EXISTS groups (
+         id TEXT PRIMARY KEY, name TEXT NOT NULL, pct REAL NOT NULL,
+         tagline TEXT, sort INTEGER NOT NULL DEFAULT 0)""",
+    """CREATE TABLE IF NOT EXISTS models (
+         id TEXT PRIMARY KEY, name TEXT NOT NULL, vendor TEXT,
+         group_id TEXT NOT NULL, list_in REAL NOT NULL, list_out REAL NOT NULL,
+         list_cache_read REAL NOT NULL DEFAULT 0, list_cache_write REAL NOT NULL DEFAULT 0,
+         note TEXT)""",
+    """CREATE TABLE IF NOT EXISTS plans (
+         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, name TEXT,
+         total_credit REAL NOT NULL DEFAULT 0, remaining REAL NOT NULL DEFAULT 0,
+         daily_allowance REAL, daily_used REAL NOT NULL DEFAULT 0, daily_date TEXT,
+         scope_group TEXT, valid_from REAL, valid_until REAL, active INTEGER NOT NULL DEFAULT 1,
+         created TEXT)""",
+    """CREATE TABLE IF NOT EXISTS orders (
+         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT, name TEXT,
+         pay REAL NOT NULL DEFAULT 0, credit REAL NOT NULL DEFAULT 0, method TEXT,
+         status TEXT NOT NULL DEFAULT 'paid', created REAL, paid_at REAL,
+         invoiced INTEGER NOT NULL DEFAULT 0)""",
+    """CREATE TABLE IF NOT EXISTS invoices (
+         id TEXT PRIMARY KEY, user_id TEXT NOT NULL, order_ids TEXT, title TEXT,
+         tax_no TEXT, email TEXT, amount REAL NOT NULL DEFAULT 0, doc_no TEXT,
+         status TEXT NOT NULL DEFAULT 'issued', created REAL)""",
 ]
+
+# 老库升级：缺哪列补哪列（SQLite / Postgres 通用）
+MIGRATIONS = {
+    "users": [
+        ("deduct_order", "TEXT DEFAULT 'benefits_first'"),
+        ("parent_id", "TEXT"),
+        ("is_sub", "INTEGER DEFAULT 0"),
+        ("spend_cap", "REAL"),
+        ("sub_enabled", "INTEGER DEFAULT 0"),
+        ("referral_code", "TEXT"),
+        ("referred_by", "TEXT"),
+        ("partner", "INTEGER DEFAULT 0"),
+        ("commission_balance", "REAL DEFAULT 0"),
+        ("total_commission", "REAL DEFAULT 0"),
+    ],
+    "tickets": [
+        ("category", "TEXT"),
+        ("priority", "TEXT"),
+        ("updated", "REAL"),
+        ("closed_at", "REAL"),
+    ],
+    "api_keys": [
+        ("group_id", "TEXT DEFAULT 'standard'"),
+        ("allow_models", "TEXT"),
+        ("ip_allow", "TEXT"),
+        ("quota", "REAL"),
+        ("spent", "REAL DEFAULT 0"),
+        ("expires", "REAL"),
+        ("enabled", "INTEGER DEFAULT 1"),
+    ],
+    "usage": [
+        ("key_id", "TEXT"),
+        ("group_id", "TEXT"),
+        ("cache_read", "INTEGER DEFAULT 0"),
+        ("cache_write", "INTEGER DEFAULT 0"),
+        ("list_cost", "REAL"),
+        ("discount", "REAL"),
+        ("charged", "REAL"),
+        ("layers", "TEXT"),
+        ("breakdown", "TEXT"),
+        ("client", "TEXT"),
+        ("dur_ms", "INTEGER"),
+        ("stream", "INTEGER DEFAULT 0"),
+        ("request_id", "TEXT"),
+        ("err", "TEXT"),
+        ("payer_id", "TEXT"),
+        ("member_email", "TEXT"),
+    ],
+}
+
 
 class Store:
     def __init__(self):
@@ -103,7 +271,10 @@ class Store:
         with LOCK:
             for stmt in SCHEMA:
                 self.execute(stmt)
-            self.execute("INSERT OR IGNORE INTO sysmeta(k,v) VALUES('seq','0')")
+            self.migrate()
+            self.seed()
+            if not self.one("SELECT v FROM sysmeta WHERE k='seq'"):
+                self.execute("INSERT INTO sysmeta(k,v) VALUES('seq','0')")
 
     def _sql(self, sql):
         return sql.replace("?", "%s") if self.pg else sql
@@ -124,6 +295,32 @@ class Store:
         rows = self.query(sql, params)
         return rows[0] if rows else None
 
+    def columns(self, table):
+        if self.pg:
+            rows = self.query("SELECT column_name AS name FROM information_schema.columns WHERE table_name=?", (table,))
+            return {r["name"] for r in rows}
+        rows = self.query("PRAGMA table_info(%s)" % table)
+        return {r["name"] for r in rows}
+
+    def migrate(self):
+        for table, cols in MIGRATIONS.items():
+            have = self.columns(table)
+            for col, ddl in cols:
+                if col not in have:
+                    self.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, col, ddl))
+
+    def seed(self):
+        for gid, name, pct, tagline, sort in GROUP_SEED:
+            if not self.one("SELECT id FROM groups WHERE id=?", (gid,)):
+                self.execute("INSERT INTO groups(id,name,pct,tagline,sort) VALUES(?,?,?,?,?)",
+                             (gid, name, pct, tagline, sort))
+        for mid, name, vendor, gid, lin, lout, note in MODEL_SEED:
+            if not self.one("SELECT id FROM models WHERE id=?", (mid,)):
+                self.execute("""INSERT INTO models(id,name,vendor,group_id,list_in,list_out,
+                                  list_cache_read,list_cache_write,note) VALUES(?,?,?,?,?,?,?,?,?)""",
+                             (mid, name, vendor, gid, lin, lout,
+                              round(lin * 0.1, 4), round(lin * 1.25, 4), note))
+
     def next_seq(self):
         with LOCK:
             row = self.one("SELECT v FROM sysmeta WHERE k='seq'")
@@ -131,7 +328,43 @@ class Store:
             self.execute("UPDATE sysmeta SET v=? WHERE k='seq'", (str(n),))
             return n
 
+
 DB = Store()
+
+
+# ---------------------------------------------------------------- 时间 / JSON 工具
+def now_ts():
+    return time.time()
+
+
+def cst_now():
+    return datetime.now(CST)
+
+
+def cst_today():
+    return cst_now().strftime("%Y-%m-%d")
+
+
+def fmt_ts(ts):
+    if not ts:
+        return ""
+    return datetime.fromtimestamp(ts, CST).strftime("%Y-%m-%d %H:%M")
+
+
+def jload(s, default):
+    if s is None or s == "":
+        return default
+    if isinstance(s, (list, dict)):
+        return s
+    try:
+        return json.loads(s)
+    except Exception:
+        return default
+
+
+def jdump(v):
+    return json.dumps(v, ensure_ascii=False)
+
 
 # ---------------------------------------------------------------- 密码 / 凭证
 def hash_pw(pw, salt=None):
@@ -139,13 +372,16 @@ def hash_pw(pw, salt=None):
     h = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt.encode("utf-8"), PBKDF2_ROUNDS).hex()
     return salt, h
 
+
 def verify_pw(pw, salt, h):
     calc = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt.encode("utf-8"), PBKDF2_ROUNDS).hex()
     return calc == h
 
+
 def gen_api_key():
     raw = "sk-gw-" + uuid.uuid4().hex[:24]
     return raw, hashlib.sha256(raw.encode()).hexdigest()
+
 
 def auth_user(h):
     """从 Authorization: Bearer sess-xxx 解析登录用户；失败返回 None。"""
@@ -153,28 +389,344 @@ def auth_user(h):
     if not token.startswith("sess-"):
         return None
     with LOCK:
-        row = DB.one("""SELECT u.id, u.email, u.balance, u.status
-                        FROM sessions s JOIN users u ON u.id=s.user_id
+        row = DB.one("""SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id
                         WHERE s.token=?""", (token,))
     return row if row and row["status"] == "active" else None
 
-def find_key(raw):
-    """用 API Key 找所属用户（返回 key row 含 user_id）。"""
-    if not raw.startswith("sk-"):
-        return None
-    h = hashlib.sha256(raw.encode()).hexdigest()
-    with LOCK:
-        row = DB.one("SELECT * FROM api_keys WHERE hash=? AND revoked=0", (h,))
-    if not row:
-        return None
-    u = DB.one("SELECT status FROM users WHERE id=?", (row["user_id"],))
-    return row if u and u["status"] == "active" else None
 
-def cost_of(model_id, in_tok, out_tok):
-    m = next((x for x in MODELS if x["id"] == model_id), None)
-    if not m:
-        return 0.0
-    return (in_tok * m["price_in"] + out_tok * m["price_out"]) / 1_000_000
+def client_ip(h):
+    xff = h.headers.get("X-Forwarded-For", "")
+    if xff:
+        return xff.split(",")[0].strip()
+    return h.client_address[0] if h.client_address else ""
+
+
+def ip_allowed(allow_text, ip):
+    items = [x.strip() for x in re.split(r"[,\s]+", allow_text or "") if x.strip()]
+    if not items:
+        return True
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return False
+    for it in items:
+        try:
+            if "/" in it:
+                if addr in ipaddress.ip_network(it, strict=False):
+                    return True
+            elif addr == ipaddress.ip_address(it):
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+# ---------------------------------------------------------------- 分组 / 模型
+def groups_all():
+    return DB.query("SELECT id, name, pct, tagline, sort FROM groups ORDER BY sort ASC, id ASC")
+
+
+def group_by_id(gid):
+    return DB.one("SELECT id, name, pct, tagline, sort FROM groups WHERE id=?", (gid,))
+
+
+def models_all():
+    return DB.query("""SELECT m.*, g.name AS group_name, g.pct AS pct, g.tagline AS group_tagline
+                       FROM models m LEFT JOIN groups g ON g.id=m.group_id
+                       ORDER BY g.sort ASC, m.group_id ASC, m.id ASC""")
+
+
+def model_by_id(mid):
+    return DB.one("""SELECT m.*, g.name AS group_name, g.pct AS pct
+                     FROM models m LEFT JOIN groups g ON g.id=m.group_id WHERE m.id=?""", (mid,))
+
+
+def model_public(m):
+    pct = m.get("pct") or 0.0
+    return {
+        "id": m["id"], "name": m["name"], "vendor": m["vendor"],
+        "group_id": m["group_id"], "group_name": m.get("group_name") or m["group_id"],
+        "pct": pct,
+        "list_in": m["list_in"], "list_out": m["list_out"],
+        "list_cache_read": m["list_cache_read"], "list_cache_write": m["list_cache_write"],
+        "price_in": round(m["list_in"] * pct, 4),
+        "price_out": round(m["list_out"] * pct, 4),
+        "price_cache_read": round(m["list_cache_read"] * pct, 5),
+        "price_cache_write": round(m["list_cache_write"] * pct, 5),
+        "note": m.get("note") or "",
+        # 兼容老落地页字段名（官方标价）
+        "official_in": m["list_in"], "official_out": m["list_out"],
+    }
+
+
+def models_for_key(key):
+    gid = key.get("group_id") or "standard"
+    rows = [m for m in models_all() if m["group_id"] == gid]
+    allow = jload(key.get("allow_models"), None)
+    if allow:
+        rows = [m for m in rows if m["id"] in allow]
+    return rows
+
+
+# ---------------------------------------------------------------- 计费
+def compute_cost(m, in_tok, out_tok, cache_read=0, cache_write=0):
+    """按分项：Input(扣除缓存命中部分) / Cache read / Cache write / Output × 标价，再 × 分组折扣。"""
+    pct = m.get("pct") or 0.0
+    fresh = max(0, in_tok - cache_read)
+    items = [
+        {"item": "Input",       "tokens": fresh,       "unit": m["list_in"],           "amount": round(fresh * m["list_in"] / 1e6, 8)},
+        {"item": "Cache read",  "tokens": cache_read,  "unit": m["list_cache_read"],   "amount": round(cache_read * m["list_cache_read"] / 1e6, 8)},
+        {"item": "Cache write", "tokens": cache_write, "unit": m["list_cache_write"],  "amount": round(cache_write * m["list_cache_write"] / 1e6, 8)},
+        {"item": "Output",      "tokens": out_tok,     "unit": m["list_out"],          "amount": round(out_tok * m["list_out"] / 1e6, 8)},
+    ]
+    list_cost = round(sum(x["amount"] for x in items), 8)
+    charged = round(list_cost * pct, 8)
+    return {"breakdown": items, "list_cost": list_cost, "pct": pct, "charged": charged}
+
+
+def _plan_avail(p):
+    """月卡受每日额度限制；其他整池可用。"""
+    rem = max(0.0, p.get("remaining") or 0.0)
+    if p["kind"] == "monthly":
+        daily_left = max(0.0, (p.get("daily_allowance") or 0.0) - (p.get("daily_used") or 0.0))
+        return min(rem, daily_left)
+    return rem
+
+
+def plans_active(uid, now=None, today=None):
+    """生效中的余额层（按到期时间升序），月卡附带日额度重置后的当日可用额。"""
+    now = now or now_ts()
+    today = today or cst_today()
+    rows = DB.query("""SELECT * FROM plans WHERE user_id=? AND active=1 AND valid_until>?
+                       ORDER BY valid_until ASC""", (uid, now))
+    out = []
+    for p in rows:
+        d = dict(p)
+        d["daily_used"] = d.get("daily_used") or 0.0
+        if d["kind"] == "monthly" and d.get("daily_date") != today:
+            d["daily_used"] = 0.0
+            d["daily_date"] = today
+        d["available"] = _plan_avail(d)
+        out.append(d)
+    return out
+
+
+def deduct_balance(uid, group_id, cost, now=None):
+    """按扣费顺序从各余额层扣款（券 → 月卡 → 7天卡 → 钱包，可切钱包优先）。
+    成功返回 layers 列表，余额不足返回 None。调用方需持 LOCK。"""
+    now = now or now_ts()
+    today = cst_today()
+    u = DB.one("SELECT balance, deduct_order FROM users WHERE id=?", (uid,))
+    if not u:
+        return None
+    cost = round(float(cost or 0), 8)
+    wallet = round(max(0.0, u["balance"] or 0.0), 8)
+    order_pref = u.get("deduct_order") or "benefits_first"
+
+    plans = plans_active(uid, now, today)
+    vouchers, monthly, weekly = [], [], []
+    for p in plans:
+        if p["kind"] == "voucher":
+            if not p.get("scope_group") or p["scope_group"] == group_id:
+                vouchers.append(p)
+        elif p["kind"] == "monthly":
+            monthly.append(p)
+        elif p["kind"] == "weekly":
+            weekly.append(p)
+
+    def segs(items):
+        return [("plan", p, round(p["available"], 8)) for p in items if p["available"] > 0]
+
+    if order_pref == "wallet_first":
+        order = [("wallet", None, wallet)] + segs(vouchers) + segs(monthly) + segs(weekly)
+    else:
+        order = segs(vouchers) + segs(monthly) + segs(weekly) + [("wallet", None, wallet)]
+
+    total = round(sum(s[2] for s in order), 8)
+    if total + 1e-12 < cost:
+        return None
+    if cost <= 0:
+        return []
+
+    need = cost
+    layers = []
+    wallet_left = wallet
+    for kind, p, avail in order:
+        if need <= 0:
+            break
+        if avail <= 0:
+            continue
+        use = round(min(avail, need), 8)
+        if use <= 0:
+            continue
+        if kind == "wallet":
+            wallet_left = round(wallet_left - use, 8)
+            layers.append({"layer": "wallet", "name": "钱包余额", "plan_id": None, "amount": use})
+        else:
+            new_rem = round(max(0.0, (p.get("remaining") or 0.0) - use), 8)
+            if p["kind"] == "monthly":
+                DB.execute("UPDATE plans SET remaining=?, daily_used=?, daily_date=? WHERE id=?",
+                           (new_rem, round((p.get("daily_used") or 0.0) + use, 8), today, p["id"]))
+                p["daily_used"] = round((p.get("daily_used") or 0.0) + use, 8)
+            else:
+                DB.execute("UPDATE plans SET remaining=? WHERE id=?", (new_rem, p["id"]))
+            p["remaining"] = new_rem
+            layers.append({"layer": p["kind"], "name": p.get("name") or p["kind"],
+                           "plan_id": p["id"], "amount": use})
+        need = round(need - use, 8)
+
+    if wallet_left != wallet:
+        DB.execute("UPDATE users SET balance=? WHERE id=?", (wallet_left, uid))
+    return layers
+
+
+# ---------------------------------------------------------------- P2 子账户 / 推广 / 兑换 / 签到
+class SubBlocked(Exception):
+    """子账户无权执行的操作（充值/套餐/兑换/签到/推广）。"""
+
+
+def ensure_not_sub(uid):
+    u = DB.one("SELECT parent_id FROM users WHERE id=?", (uid,))
+    if u and u.get("parent_id"):
+        raise SubBlocked("子账户不能执行该操作，请由主账号操作")
+
+
+def billing_context(uid):
+    """(payer, member)：子账户由主账号付费；普通账号 payer=自己, member=None。"""
+    u = DB.one("SELECT * FROM users WHERE id=?", (uid,))
+    if u and u.get("parent_id"):
+        p = DB.one("SELECT * FROM users WHERE id=?", (u["parent_id"],))
+        return p, u
+    return u, None
+
+
+def member_spent(uid):
+    row = DB.one("""SELECT COALESCE(SUM(COALESCE(charged, cost, 0)), 0) AS s
+                    FROM usage WHERE user_id=? AND ok=1""", (uid,))
+    return round(row["s"] or 0.0, 8)
+
+
+def usage_scope(uid, sub, alias="usage"):
+    """主账号看「自己 + 名下子账户」的用量；子账户只看自己的。"""
+    if sub:
+        return "%s.user_id=?" % alias, [uid]
+    return "(%s.user_id=? OR %s.payer_id=?)" % (alias, alias), [uid, uid]
+
+
+def level_for(valid_paid):
+    cur = REFERRAL_LEVELS[0]
+    for lv in REFERRAL_LEVELS:
+        if valid_paid >= lv[3]:
+            cur = lv
+    nxt = next((lv for lv in REFERRAL_LEVELS if lv[3] > valid_paid), None)
+    return {"code": cur[0], "name": cur[1], "rate": cur[2], "min_users": cur[3],
+            "next_name": nxt[1] if nxt else None, "next_rate": nxt[2] if nxt else None,
+            "next_min_users": nxt[3] if nxt else None}
+
+
+def referral_stats(uid):
+    u = DB.one("SELECT * FROM users WHERE id=?", (uid,))
+    if not u or not u.get("partner"):
+        return None
+    valid_paid = DB.one("""SELECT COUNT(DISTINCT b.id) AS c FROM users b
+                           WHERE b.referred_by=? AND EXISTS (
+                             SELECT 1 FROM orders o WHERE o.user_id=b.id AND o.status='paid' AND o.pay>0)""",
+                        (uid,))["c"]
+    lv = level_for(valid_paid)
+    refs = DB.query("""SELECT b.id, b.email, b.created,
+                              (SELECT COUNT(*) FROM orders o WHERE o.user_id=b.id AND o.status='paid' AND o.pay>0) AS paid_orders,
+                              (SELECT COALESCE(SUM(o.pay),0) FROM orders o WHERE o.user_id=b.id AND o.status='paid' AND o.pay>0) AS paid_amount
+                       FROM users b WHERE b.referred_by=? ORDER BY b.created DESC LIMIT 200""", (uid,))
+    for r in refs:
+        r["email"] = mask_email(r["email"])
+        r["valid"] = bool(r.pop("paid_orders"))
+    return {"level": lv, "valid_paid_users": valid_paid,
+            "referred_total": len(refs), "referred": refs,
+            "commission_balance": round(u.get("commission_balance") or 0, 4),
+            "total_commission": round(u.get("total_commission") or 0, 4),
+            "min_withdraw": REFERRAL_MIN_WITHDRAW,
+            "levels": [{"code": c, "name": n, "rate": r, "min_users": m} for c, n, r, m in REFERRAL_LEVELS]}
+
+
+def mask_email(e):
+    if not e or "@" not in e:
+        return e or ""
+    a, b = e.split("@", 1)
+    return (a[:2] if len(a) > 2 else a[:1]) + "***@" + b
+
+
+def notify_ticket(email, tid, title, body):
+    """工单每一步给用户发邮件通知；未配邮箱 → 演示模式，返回 (0, 原因)。"""
+    if not email:
+        return 0, "账号无邮箱"
+    if not mailer:
+        return 0, "邮件模块未加载"
+    try:
+        ok, msg = mailer.send_text(email, "【模型网关】工单 %s · %s" % (tid, title), body)
+    except Exception as e:
+        ok, msg = False, "发送异常：%s" % str(e)[:80]
+    return (1 if ok else 0), msg
+
+
+
+# ---------------------------------------------------------------- 模拟模型
+def mock_completion(model_id, messages):
+    user_txt = ""
+    for m in reversed(messages or []):
+        if m.get("role") == "user":
+            user_txt = str(m.get("content", ""))
+            break
+    reply = ("【本地模拟响应·未连接真实模型】\n模型：%s\n你刚说：%s\n"
+             "这是一条由网关原型生成的演示回复，用于验证「一个 Key 换 Base URL」的完整调用链路。"
+             % (model_id, user_txt[:80] or "(空)"))
+    in_tok = max(8, len(user_txt) // 2 + 8)
+    out_tok = max(4, len(reply) // 2)
+    return reply, in_tok, out_tok
+
+
+def check_key(raw, ip=None):
+    """校验 API Key 自身限制。返回 (key_row, err)；err=(http, code, message)。"""
+    if not raw:
+        return None, (401, "invalid_api_key", "Invalid API Key")
+    h = hashlib.sha256(raw.encode()).hexdigest()
+    key = DB.one("SELECT * FROM api_keys WHERE hash=?", (h,))
+    if not key:
+        return None, (401, "invalid_api_key", "Invalid API Key")
+    if key.get("revoked"):
+        return key, (403, "api_key_disabled", "This API key has been revoked")
+    if not (key.get("enabled") if key.get("enabled") is not None else 1):
+        return key, (403, "api_key_disabled", "This API key is disabled")
+    if key.get("expires") and time.time() > key["expires"]:
+        return key, (403, "api_key_expired", "This API key expired on %s" % fmt_ts(key["expires"]))
+    if key.get("ip_allow") and ip is not None and not ip_allowed(key["ip_allow"], ip):
+        return key, (403, "ip_not_allowed", "Your IP (%s) is not on this API key's IP allow-list" % ip)
+    u = DB.one("SELECT status FROM users WHERE id=?", (key["user_id"],))
+    if not u or u["status"] != "active":
+        return key, (403, "account_disabled", "The account for this API key is disabled")
+    if key.get("quota") is not None and (key.get("spent") or 0.0) >= key["quota"]:
+        return key, (402, "api_key_quota_exhausted",
+                     "This API key's spending cap is used up (¥%.4f / ¥%.4f); it does not draw on your account balance"
+                     % (key.get("spent") or 0.0, key["quota"]))
+    return key, None
+
+
+def record_error(key, model_id, err, rid, now=None):
+    """把失败请求记入用量日志（错误类型）。无效 Key 无归属用户，不记。"""
+    if not key:
+        return
+    now = now or now_ts()
+    code = err[1] if len(err) > 1 else "error"
+    msg = err[2] if len(err) > 2 else ""
+    uk = DB.one("SELECT parent_id, email FROM users WHERE id=?", (key["user_id"],)) or {}
+    payer_id = uk.get("parent_id") or key["user_id"]
+    member_email = uk.get("email") if uk.get("parent_id") else None
+    DB.execute("""INSERT INTO usage(id,ts,user_id,key_tail,model,in_tok,out_tok,cost,ok,
+                  key_id,group_id,charged,request_id,err,payer_id,member_email)
+                  VALUES(?,?,?,?,?,0,0,0,0,?,?,0,?,?,?,?)""",
+               (uuid.uuid4().hex, now, key["user_id"], key["tail"], model_id or "",
+                key["id"], key.get("group_id"), rid, ("%s: %s" % (code, msg))[:300],
+                payer_id, member_email))
+
 
 # ---------------------------------------------------------------- HTTP 工具
 def send(h, code, body, ctype="application/json; charset=utf-8"):
@@ -188,8 +740,20 @@ def send(h, code, body, ctype="application/json; charset=utf-8"):
     h.send_header("Access-Control-Allow-Origin", "*")
     h.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
     h.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+    rid = getattr(h, "_rid", None)
+    if rid:
+        h.send_header("X-Request-Id", rid)
     h.end_headers()
     h.wfile.write(body)
+
+
+def send_err(h, err, rid=None):
+    http_code, code, msg = err
+    rid = rid or getattr(h, "_rid", "")
+    return send(h, http_code, {"error": {
+        "message": "%s (request id: %s)" % (msg, rid),
+        "type": "invalid_request_error", "code": code}})
+
 
 def read_json(h):
     try:
@@ -199,6 +763,7 @@ def read_json(h):
         return json.loads(h.rfile.read(n).decode("utf-8"))
     except Exception:
         return {}
+
 
 def serve_file(h, name):
     path = os.path.join(WEB_DIR, name)
@@ -210,20 +775,327 @@ def serve_file(h, name):
     with open(path, "rb") as f:
         send(h, 200, f.read(), ct)
 
+
 def bearer(h):
     a = h.headers.get("Authorization", "")
-    return a[7:].strip() if a.lower().startswith("bearer ") else ""
+    if a.lower().startswith("bearer "):
+        return a[7:].strip()
+    return ""
 
-def mock_completion(model, messages):
-    user_txt = ""
-    for m in reversed(messages or []):
-        if m.get("role") == "user":
-            user_txt = str(m.get("content", ""))
-            break
-    reply = ("【本地模拟响应·未连接真实模型】\n你刚说：%s\n"
-             "这是一条由网关原型生成的演示回复，用于验证「一个 Key 换 Base URL」的完整调用链路。"
-             % (user_txt[:80] or "(空)"))
-    return reply, max(1, len(user_txt) // 2), max(1, len(reply) // 2)
+
+def api_error(msg, code="BAD_REQUEST"):
+    return {"error": {"message": msg, "code": code}}
+
+
+# ---------------------------------------------------------------- 参数解析
+def parse_quota(v):
+    if v in (None, ""):
+        return None
+    try:
+        q = float(v)
+    except (TypeError, ValueError):
+        raise ValueError("消费封顶必须是不小于 0 的数字")
+    if q < 0:
+        raise ValueError("消费封顶必须是不小于 0 的数字")
+    return round(q, 8)
+
+
+def parse_expires(v):
+    if v in (None, ""):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if v > 0 else None
+    s = str(v).strip()
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        pass
+    try:
+        dt_ = datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except Exception:
+        raise ValueError("过期时间格式不正确")
+    if dt_.tzinfo is None:
+        dt_ = dt_.replace(tzinfo=CST)
+    return dt_.timestamp()
+
+
+def clean_allow_models(v, gid):
+    if not v:
+        return None
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except Exception:
+            v = [x.strip() for x in v.split(",") if x.strip()]
+    if not isinstance(v, list):
+        return None
+    valid = {m["id"] for m in models_all() if m["group_id"] == gid}
+    picked = [x for x in v if x in valid]
+    return jdump(picked) if picked else None
+
+
+# ---------------------------------------------------------------- 账户 / 余额业务
+def grant_signup(uid, now=None):
+    """注册赠送：¥8 新人体验券（仅标准分组，30 天有效）"""
+    now = now or now_ts()
+    DB.execute("""INSERT INTO plans(id,user_id,kind,name,total_credit,remaining,daily_allowance,
+                  daily_used,daily_date,scope_group,valid_from,valid_until,active,created)
+                  VALUES(?,?,?,?,?,?,NULL,0,NULL,?,?,?,1,?)""",
+               ("pl_" + uuid.uuid4().hex[:10], uid, "voucher", "新人体验券",
+                VOUCHER_BONUS, VOUCHER_BONUS, "standard", now, now + VOUCHER_DAYS * 86400, fmt_ts(now)))
+
+
+def pay_commission(uid, oid, pay, now):
+    """被推荐人产生已支付订单 → 给推荐人记一笔佣金（比例 = 推荐人当前等级）。"""
+    u = DB.one("SELECT referred_by FROM users WHERE id=?", (uid,))
+    if not u or not u.get("referred_by"):
+        return None
+    pid = u["referred_by"]
+    partner = DB.one("SELECT id, status, commission_balance FROM users WHERE id=? AND partner=1", (pid,))
+    if not partner or partner["status"] != "active" or pid == uid:
+        return None
+    cnt = DB.one("""SELECT COUNT(DISTINCT b.id) AS c FROM users b
+                    WHERE b.referred_by=? AND EXISTS (
+                      SELECT 1 FROM orders o WHERE o.user_id=b.id AND o.status='paid' AND o.pay>0)""",
+                 (pid,))["c"]
+    rate = level_for(cnt)["rate"]
+    amt = round(float(pay) * rate, 4)
+    if amt <= 0:
+        return None
+    DB.execute("""INSERT INTO commissions(id,partner_id,buyer_id,order_id,order_pay,rate,amount,created)
+                  VALUES(?,?,?,?,?,?,?,?)""",
+               ("cm_" + uuid.uuid4().hex[:10], pid, uid, oid, pay, rate, amt, now))
+    DB.execute("""UPDATE users SET commission_balance=COALESCE(commission_balance,0)+?,
+                               total_commission=COALESCE(total_commission,0)+? WHERE id=?""",
+               (amt, amt, pid))
+    return amt
+
+
+def perform_topup(uid, product, amount=None, method="alipay"):
+    """模拟支付下单并即时到账（钱包 / 7天卡 / 月卡）。子账户禁止充值/买套餐。"""
+    ensure_not_sub(uid)
+    if method not in TOPUP_METHODS:
+        raise ValueError("不支持的支付方式")
+    now = now_ts()
+    if product == "wallet":
+        try:
+            amt = round(float(amount), 2)
+        except (TypeError, ValueError):
+            raise ValueError("充值金额不正确")
+        if amt < 1 or amt > 100000:
+            raise ValueError("充值金额需在 1 ~ 100000 元之间")
+        kind, name, pay, credit, days, daily = "wallet", "钱包充值", amt, amt, 0, None
+    else:
+        p = PRODUCTS.get(product)
+        if not p:
+            raise ValueError("未知商品")
+        kind, name, pay, credit = p["kind"], p["name"], p["price"], p["credit"]
+        days, daily = p["days"], p["daily"]
+    oid = "ORD" + str(DB.next_seq()).zfill(4)
+    DB.execute("""INSERT INTO orders(id,user_id,kind,name,pay,credit,method,status,created,paid_at,invoiced)
+                  VALUES(?,?,?,?,?,?,?,'paid',?,?,0)""",
+               (oid, uid, kind, name, pay, credit, method, now, now))
+    if kind == "wallet":
+        DB.execute("UPDATE users SET balance=COALESCE(balance,0)+? WHERE id=?", (credit, uid))
+    else:
+        DB.execute("""INSERT INTO plans(id,user_id,kind,name,total_credit,remaining,daily_allowance,
+                      daily_used,daily_date,scope_group,valid_from,valid_until,active,created)
+                      VALUES(?,?,?,?,?,?,?,0,NULL,NULL,?,?,1,?)""",
+                   ("pl_" + uuid.uuid4().hex[:10], uid, kind, name, credit, credit, daily,
+                    now, now + days * 86400, fmt_ts(now)))
+    pay_commission(uid, oid, pay, now)
+    u = DB.one("SELECT balance FROM users WHERE id=?", (uid,))
+    return {"ok": True,
+            "order": {"id": oid, "name": name, "pay": pay, "credit": credit,
+                      "method": method, "status": "paid", "created": now},
+            "balance": round(u["balance"] or 0, 4)}
+
+
+def usage_public(r):
+    d = dict(r)
+    d["breakdown"] = jload(r.get("breakdown"), [])
+    d["layers"] = jload(r.get("layers"), [])
+    return d
+
+
+def dashboard_payload(uid, user, sub, rows, models, groups):
+    """数据看板指标：陪伴天数 / 连续活跃 / 近 7 天用量成本 / 使用类型 / 模型分布 / 缓存价值。
+    全部由 usage 行实时汇总，不落额外表。调用方需持 LOCK。"""
+    now_dt = cst_now()
+    today0 = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
+    start7 = (today0 - timedelta(days=6)).timestamp()
+    ok_rows = [r for r in rows if r.get("ok")]
+    attempts = len(rows)
+    okc = len(ok_rows)
+
+    days_with_us = 1
+    try:
+        cd = datetime.strptime(str(user.get("created") or "")[:16], "%Y-%m-%d %H:%M").replace(tzinfo=CST)
+        days_with_us = max(1, (now_dt.date() - cd.date()).days + 1)
+    except Exception:
+        pass
+
+    def daykey(ts):
+        return datetime.fromtimestamp(ts, CST).strftime("%Y-%m-%d")
+
+    act_set = {daykey(r["ts"]) for r in ok_rows if r.get("ts")}
+    d = now_dt.date()
+    if d.isoformat() not in act_set and (d - timedelta(days=1)).isoformat() not in act_set:
+        streak = 0
+    else:
+        cur = d if d.isoformat() in act_set else (d - timedelta(days=1))
+        streak = 0
+        while cur.isoformat() in act_set:
+            streak += 1
+            cur = cur - timedelta(days=1)
+
+    day_list = [(today0 - timedelta(days=6 - i)).date().isoformat() for i in range(7)]
+    day_calls = {x: 0 for x in day_list}
+    for r in ok_rows:
+        k = daykey(r["ts"]) if r.get("ts") else ""
+        if k in day_calls:
+            day_calls[k] += 1
+    activity = [{"date": x, "calls": day_calls[x]} for x in day_list]
+
+    r7 = [r for r in ok_rows if (r.get("ts") or 0) >= start7]
+    err7 = sum(1 for r in rows if not r.get("ok") and (r.get("ts") or 0) >= start7)
+    req7 = len(r7)
+    tok_all = sum((r["in_tok"] or 0) + (r["out_tok"] or 0) for r in ok_rows)
+    cost7 = round(sum(r["charged"] or 0 for r in r7), 8)
+    list7 = round(sum(r["list_cost"] or 0 for r in r7), 8)
+    savings7 = round(max(0.0, list7 - cost7), 8)
+
+    m_by_id = {m["id"]: m for m in models}
+    g_pct = {g["id"]: g.get("pct") or 0 for g in groups}
+    cache_val = 0.0
+    for r in r7:
+        cr = r.get("cache_read") or 0
+        if not cr:
+            continue
+        m = m_by_id.get(r.get("model"))
+        if not m:
+            continue
+        pct = g_pct.get(r.get("group_id") or m.get("group_id"), m.get("pct") or 0)
+        diff = (m.get("list_in") or 0) - (m.get("list_cache_read") or 0)
+        if diff > 0:
+            cache_val += cr * diff * pct / 1e6
+    cache_val7 = round(cache_val, 8)
+
+    # 模型调用分布（全部成功调用，Top 5）
+    mcnt = {}
+    for r in ok_rows:
+        mid = r.get("model") or "unknown"
+        mcnt[mid] = mcnt.get(mid, 0) + 1
+    top = sorted(mcnt.items(), key=lambda kv: (-kv[1], kv[0]))[:5]
+    model_top = [{"id": mid, "name": (m_by_id.get(mid) or {}).get("name") or mid,
+                  "calls": c, "share": round(c / okc, 4) if okc else 0}
+                 for mid, c in top]
+
+    # 活跃度排名（按付费账号归并；前 N%）
+    ranked = DB.query("SELECT user_id, payer_id FROM usage WHERE ok=1 AND ts>=?", (start7,))
+    owner_counts = {}
+    for r in ranked:
+        o = r.get("payer_id") or r.get("user_id")
+        owner_counts[o] = owner_counts.get(o, 0) + 1
+    mine = req7
+    pct_rank = None
+    total_owners = len(owner_counts)
+    if mine > 0 and total_owners > 0:
+        more = sum(1 for v in owner_counts.values() if v > mine)
+        pct_rank = max(1, min(100, ((more + 1) * 100 + total_owners - 1) // total_owners))
+
+    out_tok7 = sum(r["out_tok"] or 0 for r in r7)
+    avg_total = (sum((r["in_tok"] or 0) + (r["out_tok"] or 0) for r in r7) / req7) if req7 else 0
+    avg_out = (out_tok7 / req7) if req7 else 0
+    if req7 == 0:
+        persona = {"key": "new", "title": "新手上路",
+                   "desc": "还没有成功的调用记录。创建 API Key 发起第一次请求，这里就会生成你的使用画像。"}
+    elif avg_total >= 4000:
+        persona = {"key": "deep", "title": "深度推理者",
+                   "desc": "你的单次请求通常携带更长的上下文和输出，更偏复杂任务与工程级推理。"}
+    elif avg_out >= 800:
+        persona = {"key": "writer", "title": "内容产出者",
+                   "desc": "单次输出偏长，常见于写作、总结与代码生成这类重产出的任务。"}
+    elif avg_total < 300:
+        persona = {"key": "light", "title": "轻量问答者",
+                   "desc": "单次请求短小精悍，主要是问答与快速查询，响应快、成本低。"}
+    else:
+        persona = {"key": "balanced", "title": "均衡使用者",
+                   "desc": "上下文与输出比较均衡，日常问答和轻量开发都能覆盖。"}
+
+    return {
+        "days_with_us": days_with_us,
+        "streak": streak,
+        "active_7d": sum(1 for x in day_list if day_calls[x] > 0),
+        "activity": activity,
+        "req_total": okc,
+        "attempts": attempts,
+        "success_rate": round(okc / attempts, 4) if attempts else None,
+        "req_7d": req7,
+        "err_7d": err7,
+        "tok_total": tok_all,
+        "cost_7d": cost7,
+        "list_7d": list7,
+        "savings_7d": savings7,
+        "cache_value_7d": cache_val7,
+        "percentile": pct_rank,
+        "active_accounts": total_owners,
+        "persona": persona,
+        "milestones": [{"days": n, "done": streak >= n} for n in (5, 10, 15)],
+        "model_top": model_top,
+        "models_count": len(models),
+        "groups_count": len(groups),
+    }
+
+
+def overview_payload(uid):
+    with LOCK:
+        u = DB.one("SELECT * FROM users WHERE id=?", (uid,))
+        sub = bool(u.get("parent_id"))
+        payer_id = u["parent_id"] if sub else uid
+        payer = DB.one("SELECT balance, status, email FROM users WHERE id=?", (payer_id,)) or {"balance": 0}
+        where, args = usage_scope(uid, sub)
+        rows = DB.query("""SELECT COALESCE(charged, cost, 0) AS charged,
+                                  COALESCE(list_cost, COALESCE(charged, cost, 0)) AS list_cost,
+                                  COALESCE(cache_read, 0) AS cache_read,
+                                  COALESCE(in_tok, 0) AS in_tok, COALESCE(out_tok, 0) AS out_tok, ok,
+                                  ts, model, group_id
+                           FROM usage WHERE """ + where, tuple(args))
+        plans = plans_active(payer_id)
+        nkeys = DB.one("""SELECT COUNT(*) AS c FROM api_keys WHERE user_id=?
+                          AND revoked=0 AND COALESCE(enabled,1)=1""", (uid,))["c"]
+        norders = DB.one("SELECT COUNT(*) AS c FROM orders WHERE user_id=? AND status='paid'", (uid,))["c"]
+        mspent = member_spent(uid) if sub else None
+        ms = models_all()
+        gs = groups_all()
+        dash = dashboard_payload(uid, u, sub, rows, ms, gs)
+    ok_rows = [r for r in rows if r["ok"]]
+    total_cost = sum(r["charged"] or 0 for r in ok_rows)
+    list_total = sum(r["list_cost"] or 0 for r in ok_rows)
+    return {
+        "balance": round(payer["balance"] or 0, 8),
+        "deduct_order": u["deduct_order"] or "benefits_first",
+        "sub": ({"parent_email": payer.get("email"),
+                 "spend_cap": u.get("spend_cap"), "spent": mspent} if sub else None),
+        "is_sub": sub,
+        "sub_enabled": bool(u.get("sub_enabled")),
+        "total_calls": len(rows), "ok_calls": len(ok_rows),
+        "total_cost": round(total_cost, 8),
+        "list_cost": round(list_total, 8),
+        "savings": round(list_total - total_cost, 8),
+        "cache_tokens": sum(r["cache_read"] or 0 for r in ok_rows),
+        "active_keys": nkeys,
+        "paid_orders": norders,
+        "dash": dash,
+        "plans": plans,
+        "groups": groups_all(),
+        "models": [model_public(m) for m in models_all()],
+        "products": PRODUCTS,
+        "methods": METHOD_NAMES,
+    }
+
 
 # ---------------------------------------------------------------- 路由
 class Handler(BaseHTTPRequestHandler):
@@ -234,10 +1106,11 @@ class Handler(BaseHTTPRequestHandler):
         send(self, 204, b"")
 
     def do_GET(self):
+        self._rid = "req_" + uuid.uuid4().hex[:20]
         p = urlparse(self.path)
         path, q = p.path, parse_qs(p.query)
 
-        # 静态页面（不鉴权；控制台前端自己检查 token 后跳登录）
+        # 静态页面
         if path in ("/", "/index.html"):
             return serve_file(self, "index.html")
         if path in ("/console", "/console.html"):
@@ -247,11 +1120,9 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/app.js":
             return serve_file(self, "app.js")
         if path == "/health":
-            return send(self, 200, {"ok": True, "mode": DB.mode,
-                                    "auth": True, "ts": time.time()})
+            return send(self, 200, {"ok": True, "mode": DB.mode, "auth": True, "ts": now_ts()})
 
-        # ---- 备份导出（密钥保护，供 backup_db.py 每天从线上拉数据）
-        # 密钥可用环境变量 BACKUP_TOKEN 覆盖；默认值为原型内置钥匙
+        # ---- 备份导出
         if path == "/api/backup/export":
             expect = os.environ.get("BACKUP_TOKEN", "gw-backup-2026-claw")
             got = q.get("token", [""])[0]
@@ -259,73 +1130,267 @@ class Handler(BaseHTTPRequestHandler):
                 return send(self, 401, {"error": {"message": "备份密钥错误", "code": "BAD_TOKEN"}})
             with LOCK:
                 tables = {}
-                for t in ["users", "sessions", "api_keys", "usage", "tickets", "sysmeta", "reset_codes"]:
+                for t in ALL_TABLES:
                     try:
                         tables[t] = DB.query("SELECT * FROM %s" % t)
                     except Exception:
                         tables[t] = []
                 return send(self, 200, {"ok": True,
-                    "meta": {"mode": DB.mode, "ts": time.time(),
+                    "meta": {"mode": DB.mode, "ts": now_ts(),
                              "backup_time": time.strftime("%Y-%m-%d %H:%M:%S"),
                              "source": "线上站点（API导出）"},
                     "tables": tables})
 
         # ---- OpenAI 兼容：模型列表（API Key 鉴权）
         if path == "/v1/models":
-            key = find_key(bearer(self))
-            if not key:
-                return send(self, 401, {"error": {"message": "Invalid API Key",
-                                                  "type": "invalid_request_error"}})
-            return send(self, 200, {"object": "list",
-                "data": [{"id": m["id"], "object": "model", "owned_by": m["vendor"]} for m in MODELS]})
+            with LOCK:
+                key, err = check_key(bearer(self), client_ip(self))
+                if err:
+                    return send_err(self, err)
+                data = []
+                for m in models_for_key(key):
+                    pub = model_public(m)
+                    data.append({"id": pub["id"], "object": "model", "owned_by": pub["vendor"],
+                                 "group": pub["group_id"], "price_in": pub["price_in"],
+                                 "price_out": pub["price_out"], "list_in": pub["list_in"],
+                                 "list_out": pub["list_out"]})
+            return send(self, 200, {"object": "list", "data": data})
 
-        # 以下 /api/* 除注册登录外均需登录 token
+        # 落地页公开拉价目（无登录）
+        if path == "/api/overview" and not auth_user(self):
+            with LOCK:
+                return send(self, 200, {"public": True,
+                                        "models": [model_public(m) for m in models_all()]})
+
         user = auth_user(self)
         if not user:
             return send(self, 401, {"error": {"message": "未登录或登录已过期", "code": "UNAUTHORIZED"}})
         uid = user["id"]
+        is_sub = bool(user.get("parent_id"))
 
         if path == "/api/auth/me":
+            with LOCK:
+                payer, member = billing_context(uid)
             return send(self, 200, {"user": {"id": uid, "email": user["email"],
-                                             "balance": round(user["balance"], 4)}})
+                                             "balance": round((payer or {}).get("balance") or 0, 8),
+                                             "deduct_order": user.get("deduct_order") or "benefits_first",
+                                             "is_sub": bool(member),
+                                             "parent_email": (payer or {}).get("email") if member else None}})
 
         if path == "/api/overview":
-            with LOCK:
-                rows = DB.query("SELECT cost, ok FROM usage WHERE user_id=?", (uid,))
-                total = sum((r["cost"] or 0) for r in rows if r["ok"])
-                nkeys = DB.one("SELECT COUNT(*) c FROM api_keys WHERE user_id=? AND revoked=0", (uid,))["c"]
-                u = DB.one("SELECT balance FROM users WHERE id=?", (uid,))
-                return send(self, 200, {
-                    "balance": round(u["balance"], 4),
-                    "total_calls": len(rows),
-                    "ok_calls": sum(1 for r in rows if r["ok"]),
-                    "total_cost": round(total, 4),
-                    "active_keys": nkeys,
-                    "pass": None,
-                    "models": MODELS,
-                })
+            return send(self, 200, overview_payload(uid))
+
+        if path == "/api/catalog":
+            return send(self, 200, {"groups": groups_all(),
+                                    "models": [model_public(m) for m in models_all()]})
 
         if path == "/api/keys":
             with LOCK:
-                rows = DB.query("""SELECT id, name, tail, created, revoked, quota
-                                   FROM api_keys WHERE user_id=? ORDER BY created DESC""", (uid,))
-                return send(self, 200, {"keys": [dict(r) for r in rows]})
+                rows = DB.query("""SELECT k.id, k.name, k.tail, k.created, k.revoked, k.enabled,
+                                          k.group_id, k.allow_models, k.ip_allow, k.quota, k.spent,
+                                          k.expires, g.name AS group_name, g.pct AS pct
+                                   FROM api_keys k LEFT JOIN groups g ON g.id=k.group_id
+                                   WHERE k.user_id=? ORDER BY k.created DESC""", (uid,))
+            out = []
+            now = now_ts()
+            for r in rows:
+                d = dict(r)
+                d["allow_models"] = jload(r.get("allow_models"), []) or []
+                d["spent"] = round(r.get("spent") or 0, 6)
+                d["enabled"] = r.get("enabled") if r.get("enabled") is not None else 1
+                if r.get("revoked"):
+                    d["status"], d["status_text"] = "revoked", "已吊销"
+                elif not d["enabled"]:
+                    d["status"], d["status_text"] = "disabled", "已停用"
+                elif r.get("expires") and now > r["expires"]:
+                    d["status"], d["status_text"] = "expired", "已过期"
+                else:
+                    d["status"], d["status_text"] = "active", "生效"
+                out.append(d)
+            return send(self, 200, {"keys": out})
 
         if path == "/api/usage":
+            try:
+                days = max(1, min(365, int(q.get("days", ["30"])[0])))
+            except ValueError:
+                days = 30
+            since = now_ts() - days * 86400
+            where, args = usage_scope(uid, is_sub, "u")
             with LOCK:
-                rows = DB.query("""SELECT ts, key_tail, model, in_tok, out_tok, cost, ok
-                                   FROM usage WHERE user_id=? ORDER BY ts DESC LIMIT 100""", (uid,))
-                return send(self, 200, {"usage": [dict(r) for r in rows]})
+                rows = DB.query("""SELECT u.*, k.name AS key_name FROM usage u
+                                   LEFT JOIN api_keys k ON k.id=u.key_id
+                                   WHERE """ + where + """ AND u.ts>=?
+                                   ORDER BY u.ts DESC LIMIT 300""",
+                                tuple(args) + (since,))
+            return send(self, 200, {"usage": [usage_public(r) for r in rows]})
+
+        if path == "/api/usage/daily":
+            try:
+                days = max(1, min(90, int(q.get("days", ["7"])[0])))
+            except ValueError:
+                days = 7
+            start_dt = cst_now().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)
+            since = start_dt.timestamp()
+            where, args = usage_scope(uid, is_sub, "u")
+            with LOCK:
+                rows = DB.query("""SELECT u.ts, u.key_id, u.key_tail, u.in_tok, u.out_tok,
+                                          COALESCE(u.charged, u.cost, 0) AS charged, u.ok,
+                                          k.name AS key_name, u.member_email
+                                   FROM usage u LEFT JOIN api_keys k ON k.id=u.key_id
+                                   WHERE """ + where + """ AND u.ts>=? AND u.ok=1 ORDER BY u.ts ASC""",
+                                tuple(args) + (since,))
+                w2, a2 = usage_scope(uid, is_sub, "usage")
+                recent = DB.query("SELECT in_tok, out_tok FROM usage WHERE " + w2 + " AND ts>? AND ok=1",
+                                  tuple(a2) + (now_ts() - 60,))
+            day_list = [(start_dt + timedelta(days=i)).strftime("%Y-%m-%d") for i in range(days)]
+            byday = {d: {"total": 0.0, "by_key": {}} for d in day_list}
+            keys_meta = {}
+            for r in rows:
+                d = datetime.fromtimestamp(r["ts"], CST).strftime("%Y-%m-%d")
+                if d not in byday:
+                    continue
+                amt = r["charged"] or 0.0
+                kid = r["key_id"] or ("tail:" + (r["key_tail"] or ""))
+                kname = r["key_name"] or ("Key····" + (r["key_tail"] or ""))
+                if r.get("member_email"):
+                    kname = r["member_email"].split("@")[0] + " · " + kname
+                byday[d]["total"] += amt
+                bk = byday[d]["by_key"]
+                if kid not in bk:
+                    bk[kid] = {"key_id": kid, "key_name": kname, "tail": r["key_tail"] or "", "amount": 0.0}
+                bk[kid]["amount"] += amt
+                keys_meta[kid] = {"key_id": kid, "key_name": kname, "tail": r["key_tail"] or ""}
+            out_days = []
+            for d in day_list:
+                x = byday[d]
+                out_days.append({"date": d, "total": round(x["total"], 8),
+                                 "by_key": sorted([dict(v, amount=round(v["amount"], 8))
+                                                   for v in x["by_key"].values()],
+                                                  key=lambda z: -z["amount"])})
+            rpm = len(recent)
+            tpm = sum((r["in_tok"] or 0) + (r["out_tok"] or 0) for r in recent)
+            return send(self, 200, {"days": out_days, "keys": list(keys_meta.values()),
+                                    "rpm": rpm, "tpm": tpm})
+
+        if path == "/api/logs":
+            typ = q.get("type", ["all"])[0]
+            items = []
+            with LOCK:
+                if typ in ("all", "consume", "error"):
+                    where, args = usage_scope(uid, is_sub, "u")
+                    rows = DB.query("""SELECT u.*, k.name AS key_name FROM usage u
+                                       LEFT JOIN api_keys k ON k.id=u.key_id
+                                       WHERE """ + where + """ ORDER BY u.ts DESC LIMIT 200""", tuple(args))
+                    for r in rows:
+                        if typ == "consume" and not r["ok"]:
+                            continue
+                        if typ == "error" and r["ok"]:
+                            continue
+                        d = usage_public(r)
+                        d["type"] = "consume" if r["ok"] else "error"
+                        items.append(d)
+                if typ in ("all", "topup"):
+                    for o in DB.query("SELECT * FROM orders WHERE user_id=? ORDER BY created DESC LIMIT 100", (uid,)):
+                        items.append({"type": "topup", "id": o["id"], "ts": o["created"],
+                                      "name": o["name"], "pay": o["pay"], "credit": o["credit"],
+                                      "method": o["method"], "status": o["status"],
+                                      "kind": o["kind"], "invoiced": o["invoiced"]})
+                if typ in ("all", "redeem"):
+                    for x in DB.query("""SELECT r.id, r.created, r.code, r.kind, r.value
+                                         FROM redeem_logs r WHERE r.user_id=? ORDER BY r.created DESC LIMIT 100""", (uid,)):
+                        items.append({"type": "redeem", "ts": x["created"], "code": x["code"],
+                                      "kind": x["kind"], "value": x["value"]})
+            items.sort(key=lambda x: x.get("ts") or 0, reverse=True)
+            return send(self, 200, {"logs": items[:200]})
+
+        if path == "/api/plans":
+            with LOCK:
+                payer, _m = billing_context(uid)
+            return send(self, 200, {"plans": plans_active((payer or {}).get("id") or uid)})
+
+        if path == "/api/orders":
+            with LOCK:
+                rows = DB.query("SELECT * FROM orders WHERE user_id=? ORDER BY created DESC LIMIT 200", (uid,))
+            return send(self, 200, {"orders": rows})
+
+        if path == "/api/invoices":
+            with LOCK:
+                rows = DB.query("SELECT * FROM invoices WHERE user_id=? ORDER BY created DESC LIMIT 100", (uid,))
+            for r in rows:
+                r["order_ids"] = jload(r.get("order_ids"), [])
+            return send(self, 200, {"invoices": rows})
 
         if path == "/api/tickets":
             with LOCK:
-                rows = DB.query("""SELECT id, title, status, created FROM tickets
-                                   WHERE user_id=? ORDER BY created DESC""", (uid,))
-                return send(self, 200, {"tickets": [dict(r) for r in rows]})
+                rows = DB.query("""SELECT t.id, t.title, t.status, t.created, t.category, t.priority,
+                                          t.updated, t.closed_at,
+                                          (SELECT COUNT(*) FROM ticket_messages m WHERE m.ticket_id=t.id) AS msg_count,
+                                          (SELECT body FROM ticket_messages m WHERE m.ticket_id=t.id
+                                           ORDER BY m.created ASC LIMIT 1) AS snippet
+                                   FROM tickets t WHERE t.user_id=?
+                                   ORDER BY COALESCE(t.updated, 0) DESC, t.created DESC""", (uid,))
+            return send(self, 200, {"tickets": [dict(r, snippet=(r.get("snippet") or "")[:90]) for r in rows],
+                                    "categories": TICKET_CATEGORIES, "priorities": TICKET_PRIORITIES})
+
+        if path == "/api/ticket":
+            tid = q.get("id", [""])[0]
+            with LOCK:
+                t = DB.one("SELECT * FROM tickets WHERE id=? AND user_id=?", (tid, uid))
+                if not t:
+                    return send(self, 404, api_error("工单不存在", "NOT_FOUND"))
+                msgs = DB.query("SELECT id, sender, body, created, email_sent, email_note FROM ticket_messages WHERE ticket_id=? ORDER BY created ASC", (tid,))
+            return send(self, 200, {"ticket": dict(t), "messages": msgs})
+
+        if path == "/api/sub":
+            with LOCK:
+                u = DB.one("SELECT sub_enabled FROM users WHERE id=?", (uid,))
+                invites = DB.query("""SELECT id, token, name, max_uses, used, expires, active, created
+                                      FROM sub_invites WHERE owner_id=? ORDER BY created DESC LIMIT 100""", (uid,))
+                mems = DB.query("SELECT id, email, status, spend_cap, created FROM users WHERE parent_id=? ORDER BY created DESC", (uid,))
+                for m in mems:
+                    m["spent"] = member_spent(m["id"])
+                    m["keys"] = DB.one("""SELECT COUNT(*) AS c FROM api_keys WHERE user_id=?
+                                          AND revoked=0 AND COALESCE(enabled,1)=1""", (m["id"],))["c"]
+                    m["spend_cap"] = m.get("spend_cap")
+            now = now_ts()
+            host = self.headers.get("Host") or ("127.0.0.1:%d" % PORT_GUESS)
+            base = "http://" + host
+            for iv in invites:
+                iv["link"] = base + "/login?invite=" + iv["token"]
+                iv["status"] = ("已撤销" if not iv.get("active") else
+                                "已用完" if (iv["used"] or 0) >= (iv["max_uses"] or 0) else
+                                "已过期" if (iv.get("expires") and iv["expires"] < now) else "有效")
+            return send(self, 200, {"sub_enabled": bool(u and u.get("sub_enabled")),
+                                    "invites": invites, "members": mems,
+                                    "is_sub": is_sub})
+
+        if path == "/api/referral":
+            with LOCK:
+                u = DB.one("SELECT * FROM users WHERE id=?", (uid,))
+                stats = referral_stats(uid)
+                payouts = DB.query("SELECT * FROM payouts WHERE user_id=? ORDER BY created DESC LIMIT 100", (uid,))
+            host = self.headers.get("Host") or ("127.0.0.1:%d" % PORT_GUESS)
+            code = (u or {}).get("referral_code")
+            return send(self, 200, {"partner": bool(u and u.get("partner")),
+                                    "code": code, "link": (("http://" + host + "/login?ref=" + code) if code else None),
+                                    "stats": stats, "payouts": payouts, "is_sub": is_sub})
+
+        if path == "/api/checkin":
+            today = cst_today()
+            with LOCK:
+                hist = DB.query("SELECT date, amount, streak FROM checkins WHERE user_id=? ORDER BY date DESC LIMIT 31", (uid,))
+            done = any(h["date"] == today for h in hist)
+            yday = (cst_now().date() - timedelta(days=1)).strftime("%Y-%m-%d")
+            streak = hist[0]["streak"] if (hist and hist[0]["date"] in (today, yday)) else 0
+            return send(self, 200, {"checked_today": done, "streak": streak,
+                                    "history": hist, "base": CHECKIN_BASE,
+                                    "week_bonus": CHECKIN_WEEK_BONUS, "is_sub": is_sub})
+
 
         return send(self, 404, {"error": "not found"})
 
     def do_POST(self):
+        self._rid = "req_" + uuid.uuid4().hex[:20]
         p = urlparse(self.path)
         path = p.path
         body = read_json(self)
@@ -341,20 +1406,49 @@ class Handler(BaseHTTPRequestHandler):
                 return send(self, 400, {"error": {"message": "密码至少 6 位", "code": "BAD_PASSWORD"}})
             if pw != pw2:
                 return send(self, 400, {"error": {"message": "两次输入的密码不一致", "code": "PASSWORD_MISMATCH"}})
+            invite_tok = str(body.get("invite") or "").strip()
+            ref_code = str(body.get("ref") or "").strip().upper()
+            now = now_ts()
             with LOCK:
                 if DB.one("SELECT id FROM users WHERE email=?", (email,)):
                     return send(self, 409, {"error": {"message": "该邮箱已注册", "code": "DUPLICATE"}})
+                parent_id = None
+                referred_by = None
+                notice = SIGNUP_NOTICE
+                if invite_tok:
+                    iv = DB.one("SELECT * FROM sub_invites WHERE token=?", (invite_tok,))
+                    if (not iv or not iv.get("active")
+                            or (iv["max_uses"] is not None and (iv["used"] or 0) >= iv["max_uses"])
+                            or (iv.get("expires") and iv["expires"] < now)):
+                        return send(self, 400, api_error("邀请链接无效或已失效", "INVITE_INVALID"))
+                    owner = DB.one("SELECT id, sub_enabled, status FROM users WHERE id=?", (iv["owner_id"],))
+                    if not owner or not owner.get("sub_enabled") or owner["status"] != "active":
+                        return send(self, 400, api_error("主账号未开启子账户功能或已被冻结", "INVITE_INVALID"))
+                    parent_id = owner["id"]
+                elif ref_code:
+                    p = DB.one("SELECT id, status FROM users WHERE referral_code=?", (ref_code,))
+                    if p and p["status"] == "active":
+                        referred_by = p["id"]
                 uid = "u_" + uuid.uuid4().hex[:12]
                 salt, ph = hash_pw(pw)
-                DB.execute("""INSERT INTO users(id,email,pw_hash,salt,balance,created,status)
-                              VALUES(?,?,?,?,?,?,'active')""",
-                           (uid, email, ph, salt, SIGNUP_BONUS, time.strftime("%Y-%m-%d %H:%M")))
+                if parent_id:
+                    DB.execute("""INSERT INTO users(id,email,pw_hash,salt,balance,created,status,deduct_order,parent_id,is_sub)
+                                  VALUES(?,?,?,?,?,?,'active','benefits_first',?,1)""",
+                               (uid, email, ph, salt, 0.0, fmt_ts(now), parent_id))
+                    DB.execute("UPDATE sub_invites SET used=COALESCE(used,0)+1 WHERE token=?", (invite_tok,))
+                    notice = "已通过邀请加入团队子账户：由主账号统一付费；子账户不能充值 / 买套餐 / 兑换 / 参与推广"
+                else:
+                    DB.execute("""INSERT INTO users(id,email,pw_hash,salt,balance,created,status,deduct_order,referred_by)
+                                  VALUES(?,?,?,?,?,?,'active','benefits_first',?)""",
+                               (uid, email, ph, salt, SIGNUP_BONUS, fmt_ts(now), referred_by))
+                    grant_signup(uid)
                 token = "sess-" + uuid.uuid4().hex
                 DB.execute("INSERT INTO sessions(token,user_id,created) VALUES(?,?,?)",
-                           (token, uid, time.time()))
-                return send(self, 200, {"ok": True, "token": token,
-                    "user": {"id": uid, "email": email, "balance": SIGNUP_BONUS},
-                    "notice": "已赠送体验金 %.2f 元" % SIGNUP_BONUS})
+                           (token, uid, now))
+            return send(self, 200, {"ok": True, "token": token,
+                "user": {"id": uid, "email": email, "balance": 0.0 if parent_id else SIGNUP_BONUS,
+                         "is_sub": bool(parent_id)},
+                "notice": notice})
 
         # ---------------- 登录（无需登录）
         if path == "/api/auth/login":
@@ -368,36 +1462,32 @@ class Handler(BaseHTTPRequestHandler):
                     return send(self, 403, {"error": {"message": "账号已被冻结", "code": "FROZEN"}})
                 token = "sess-" + uuid.uuid4().hex
                 DB.execute("INSERT INTO sessions(token,user_id,created) VALUES(?,?,?)",
-                           (token, u["id"], time.time()))
-                return send(self, 200, {"ok": True, "token": token,
-                    "user": {"id": u["id"], "email": u["email"], "balance": round(u["balance"], 4)}})
+                           (token, u["id"], now_ts()))
+            return send(self, 200, {"ok": True, "token": token,
+                "user": {"id": u["id"], "email": u["email"], "balance": round(u["balance"], 4)}})
 
-        # ---------------- 找回密码·第1步：申请重置码（无需登录）
+        # ---------------- 找回密码·第1步：申请重置码
         if path == "/api/auth/forgot":
             email = str(body.get("email", "")).strip().lower()
             with LOCK:
                 u = DB.one("SELECT id FROM users WHERE email=?", (email,))
                 if not u:
-                    # 安全起见：邮箱不存在也不明说（防枚举），仍返回 ok
                     return send(self, 200, {"ok": True, "email_sent": True,
                         "notice": "若该邮箱已注册，重置码已发送到邮箱，请查收（15分钟内有效）"})
                 code = "%06d" % (uuid.uuid4().int % 1000000)
                 DB.execute("DELETE FROM reset_codes WHERE email=?", (email,))
                 DB.execute("INSERT INTO reset_codes(email,code,expires,used) VALUES(?,?,?,0)",
-                           (email, code, time.time() + 900))  # 15分钟有效
-                # 发邮件；失败/未配置则降级为演示模式（把码返回前端显示）
+                           (email, code, now_ts() + 900))
                 sent, msg = False, "邮件模块未加载"
                 if mailer:
                     sent, msg = mailer.send_code(email, code, "找回密码")
                 if sent:
                     return send(self, 200, {"ok": True, "email_sent": True,
                         "notice": "重置验证码已发送到你的邮箱，请查收（15分钟内有效）"})
-                # 降级：演示模式显示验证码
                 return send(self, 200, {"ok": True, "email_sent": False,
-                    "notice": "%s（演示模式直接显示）" % msg,
-                    "demo_code": code})
+                    "notice": "%s（演示模式直接显示）" % msg, "demo_code": code})
 
-        # ---------------- 找回密码·第2步：用重置码设新密码（无需登录）
+        # ---------------- 找回密码·第2步：用重置码设新密码
         if path == "/api/auth/reset":
             email = str(body.get("email", "")).strip().lower()
             code = str(body.get("code", "")).strip()
@@ -410,7 +1500,7 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 row = DB.one("""SELECT code,expires,used FROM reset_codes
                                 WHERE email=? ORDER BY expires DESC LIMIT 1""", (email,))
-                if not row or row["used"] or row["expires"] < time.time() or row["code"] != code:
+                if not row or row["used"] or row["expires"] < now_ts() or row["code"] != code:
                     return send(self, 400, {"error": {"message": "重置码无效或已过期", "code": "BAD_CODE"}})
                 u = DB.one("SELECT id FROM users WHERE email=?", (email,))
                 if not u:
@@ -418,53 +1508,163 @@ class Handler(BaseHTTPRequestHandler):
                 salt, ph = hash_pw(pw)
                 DB.execute("UPDATE users SET pw_hash=?,salt=? WHERE id=?", (ph, salt, u["id"]))
                 DB.execute("UPDATE reset_codes SET used=1 WHERE email=?", (email,))
-                DB.execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))  # 强制重新登录
+                DB.execute("DELETE FROM sessions WHERE user_id=?", (u["id"],))
                 return send(self, 200, {"ok": True, "notice": "密码已重置，请用新密码登录"})
 
         # ---------------- 网关核心：聊天补全（API Key 鉴权）
         if path == "/v1/chat/completions":
+            rid = self._rid
             raw = bearer(self)
             with LOCK:
-                key = find_key(raw)
-                if not key:
-                    return send(self, 401, {"error": {"message": "Invalid API Key",
-                                                      "type": "invalid_request_error"}})
-                model = body.get("model", MODELS[0]["id"])
-                if not any(m["id"] == model for m in MODELS):
-                    return send(self, 404, {"error": {"message": "Model not found: %s" % model,
-                                                      "type": "invalid_request_error"}})
-                now = time.time()
-                recent = DB.query("""SELECT id FROM usage WHERE key_tail=? AND ts>?""",
+                key, err = check_key(raw, client_ip(self))
+                if err:
+                    record_error(key, body.get("model") or "", err, rid)
+                    return send_err(self, err, rid)
+                model_id = str(body.get("model") or "")
+                model = model_by_id(model_id)
+                gid = key.get("group_id") or "standard"
+                if not model or model["group_id"] != gid:
+                    err = (404, "model_not_found",
+                           "Model not found for this token's group: %s" % (model_id or "(empty)"))
+                    record_error(key, model_id, err, rid)
+                    return send_err(self, err, rid)
+                allow = jload(key.get("allow_models"), None)
+                if allow and model_id not in allow:
+                    err = (403, "model_not_allowed_for_key",
+                           "Model %s is not allowed for this API key (allowed: %s)"
+                           % (model_id, ", ".join(allow)))
+                    record_error(key, model_id, err, rid)
+                    return send_err(self, err, rid)
+                # 子账户：由主账号付费，受主账号开关 + 成员消费封顶约束
+                payer, member = billing_context(key["user_id"])
+                if member:
+                    if not payer or payer["status"] != "active":
+                        err = (403, "account_disabled", "The master account is disabled")
+                        record_error(key, model_id, err, rid)
+                        return send_err(self, err, rid)
+                    if not payer.get("sub_enabled"):
+                        err = (403, "sub_accounts_disabled",
+                               "Sub-accounts are disabled on the master account")
+                        record_error(key, model_id, err, rid)
+                        return send_err(self, err, rid)
+                    if member.get("spend_cap") is not None:
+                        mspent = member_spent(member["id"])
+                        if mspent >= member["spend_cap"] - 1e-12:
+                            err = (402, "member_quota_exhausted",
+                                   "Sub-account spending cap reached (¥%.4f / ¥%.4f)"
+                                   % (mspent, member["spend_cap"]))
+                            record_error(key, model_id, err, rid)
+                            return send_err(self, err, rid)
+                now = now_ts()
+                recent = DB.query("SELECT id FROM usage WHERE key_tail=? AND ts>? AND ok=1",
                                   (key["tail"], now - 60))
                 if len(recent) >= 20:
-                    return send(self, 429, {"error": {"message": "Rate limit exceeded (20/min)",
-                                                      "type": "rate_limit_error"}})
-                u = DB.one("SELECT balance FROM users WHERE id=?", (key["user_id"],))
-                reply, in_tok, out_tok = mock_completion(model, body.get("messages"))
-                c = cost_of(model, in_tok, out_tok)
-                if u["balance"] < c:
-                    return send(self, 402, {"error": {"message": "Insufficient balance",
-                                                      "type": "invalid_request_error"}})
-                DB.execute("UPDATE users SET balance=? WHERE id=?",
-                           (round(u["balance"] - c, 6), key["user_id"]))
-                DB.execute("""INSERT INTO usage(id,ts,user_id,key_tail,model,in_tok,out_tok,cost,ok)
-                              VALUES(?,?,?,?,?,?,?,?,1)""",
-                           (uuid.uuid4().hex, now, key["user_id"], key["tail"],
-                            model, in_tok, out_tok, round(c, 6)))
+                    err = (429, "rate_limit_exceeded", "Rate limit exceeded (20/min)")
+                    return send_err(self, err, rid)
+
+                msgs = body.get("messages") or []
+                reply, in_tok, out_tok = mock_completion(model_id, msgs)
+                # 模拟缓存：多轮对话命中 50% 缓存读；单轮按 10% 写入缓存
+                if len(msgs) >= 3:
+                    cache_read, cache_write = in_tok // 2, 0
+                else:
+                    cache_read, cache_write = 0, in_tok // 10
+                calc = compute_cost(model, in_tok, out_tok, cache_read, cache_write)
+                layers = deduct_balance(payer["id"], gid, calc["charged"], now)
+                if layers is None:
+                    err = (402, "insufficient_user_quota",
+                           ("Insufficient balance on the master account: this request costs ¥%.6f"
+                            if member else "Insufficient balance: this request costs ¥%.6f") % calc["charged"])
+                    record_error(key, model_id, err, rid, now)
+                    return send_err(self, err, rid)
+
+                DB.execute("UPDATE api_keys SET spent=COALESCE(spent,0)+? WHERE id=?",
+                           (calc["charged"], key["id"]))
+                dur_ms = max(1, int((time.time() - now) * 1000))
+                client = str(body.get("client") or self.headers.get("X-Client-Name") or "api")[:40]
+                stream_flag = 1 if body.get("stream") else 0
+                DB.execute("""INSERT INTO usage(id,ts,user_id,key_tail,model,in_tok,out_tok,cost,ok,
+                              key_id,group_id,cache_read,cache_write,list_cost,discount,charged,
+                              layers,breakdown,client,dur_ms,stream,request_id,err,payer_id,member_email)
+                              VALUES(?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?,?)""",
+                           (uuid.uuid4().hex, now, key["user_id"], key["tail"], model_id,
+                            in_tok, out_tok, calc["charged"], key["id"], gid,
+                            cache_read, cache_write, calc["list_cost"], calc["pct"], calc["charged"],
+                            jdump(layers), jdump(calc["breakdown"]), client, dur_ms,
+                            stream_flag, rid, payer["id"], member["email"] if member else None))
             return send(self, 200, {
-                "id": "chatcmpl-" + uuid.uuid4().hex[:12], "object": "chat.completion",
-                "created": int(now), "model": model,
+                "id": "chatcmpl-" + rid[-12:], "object": "chat.completion",
+                "created": int(now), "model": model_id,
                 "choices": [{"index": 0, "message": {"role": "assistant", "content": reply},
                              "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": in_tok, "completion_tokens": out_tok,
-                          "total_tokens": in_tok + out_tok},
-                "_notice": "本地模拟响应·未连接真实模型 | 本次计费 %.6f 元" % c})
+                          "total_tokens": in_tok + out_tok,
+                          "prompt_tokens_details": {"cached_tokens": cache_read}},
+                "_billing": {"request_id": rid, "group": gid, "group_name": model.get("group_name"),
+                             "discount_pct": calc["pct"], "list_cost": calc["list_cost"],
+                             "charged": calc["charged"], "breakdown": calc["breakdown"], "layers": layers},
+                "_notice": "本地模拟响应·未连接真实模型 | 本次实扣 ¥%.6f（标价 ¥%.6f × 分组折扣 %.0f%%）"
+                           % (calc["charged"], calc["list_cost"], calc["pct"] * 100),
+            })
+
+        # ---------------- 管理员：批量生成兑换码（X-Admin-Token = BACKUP_TOKEN）
+        if path == "/api/admin/redeem/gen":
+            tok = self.headers.get("X-Admin-Token", "").strip()
+            if not tok or tok != ADMIN_TOKEN:
+                return send(self, 401, api_error("管理员口令错误", "BAD_ADMIN_TOKEN"))
+            kind = str(body.get("kind") or "wallet").strip()
+            if kind not in REDEEM_KINDS:
+                return send(self, 400, api_error("kind 仅支持 %s" % "/".join(REDEEM_KINDS), "BAD_PARAM"))
+            try:
+                value = round(float(body.get("value")), 2)
+            except (TypeError, ValueError):
+                return send(self, 400, api_error("value 必须为正数", "BAD_PARAM"))
+            if value <= 0:
+                return send(self, 400, api_error("value 必须为正数", "BAD_PARAM"))
+            try:
+                cnt = max(1, min(200, int(body.get("count") or 1)))
+            except (TypeError, ValueError):
+                cnt = 1
+            try:
+                days = int(body.get("days") or 0)
+            except (TypeError, ValueError):
+                days = 0
+            if kind != "wallet" and days <= 0:
+                days = 7 if kind == "weekly" else 30
+            daily = None
+            if kind == "monthly":
+                try:
+                    daily = round(float(body.get("daily") or (value / days)), 4)
+                except (TypeError, ValueError):
+                    daily = round(value / max(1, days), 4)
+            scope = (str(body.get("scope_group") or "standard") if kind == "voucher" else None)
+            try:
+                max_uses = max(1, min(10000, int(body.get("max_uses") or 1)))
+            except (TypeError, ValueError):
+                max_uses = 1
+            try:
+                ed = int(body.get("expires_days") or 0)
+            except (TypeError, ValueError):
+                ed = 0
+            expires = (now_ts() + ed * 86400) if ed > 0 else None
+            batch = "B" + uuid.uuid4().hex[:6].upper()
+            codes = []
+            with LOCK:
+                for _ in range(cnt):
+                    code = "GW-" + uuid.uuid4().hex[:4].upper() + "-" + uuid.uuid4().hex[:4].upper()
+                    DB.execute("""INSERT INTO redeem_codes(code,kind,value,days,daily,scope_group,max_uses,
+                                  used,expires,batch,created) VALUES(?,?,?,?,?,?,?,0,?,?,?)""",
+                               (code, kind, value, days if kind != "wallet" else None, daily, scope,
+                                max_uses, expires, batch, now_ts()))
+                    codes.append(code)
+            return send(self, 200, {"ok": True, "batch": batch, "kind": kind, "value": value, "codes": codes})
 
         # ---------------- 以下 /api/* 需登录 token
         user = auth_user(self)
         if not user:
             return send(self, 401, {"error": {"message": "未登录或登录已过期", "code": "UNAUTHORIZED"}})
         uid = user["id"]
+        is_sub = bool(user.get("parent_id"))
 
         if path == "/api/auth/logout":
             token = bearer(self)
@@ -472,16 +1672,66 @@ class Handler(BaseHTTPRequestHandler):
                 DB.execute("DELETE FROM sessions WHERE token=?", (token,))
             return send(self, 200, {"ok": True})
 
+        # ---- Key 管理
         if path == "/api/key/create":
+            gid = str(body.get("group_id") or "standard")
+            if not group_by_id(gid):
+                return send(self, 400, api_error("分组不存在", "BAD_GROUP"))
+            try:
+                quota = parse_quota(body.get("quota"))
+                expires = parse_expires(body.get("expires"))
+            except ValueError as e:
+                return send(self, 400, api_error(str(e), "BAD_PARAM"))
+            name = (str(body.get("name") or "").strip() or "未命名 Key")[:40]
+            ip_allow = str(body.get("ip_allow") or "").strip()[:800] or None
+            allow = clean_allow_models(body.get("allow_models"), gid)
             with LOCK:
                 raw, h = gen_api_key()
-                name = (body.get("name") or "未命名 Key").strip()[:40]
                 kid = "key_" + uuid.uuid4().hex[:8]
-                DB.execute("""INSERT INTO api_keys(id,user_id,name,hash,tail,created,revoked)
-                              VALUES(?,?,?,?,?,?,0)""",
-                           (kid, uid, name, h, raw[-6:], time.strftime("%Y-%m-%d %H:%M")))
-                return send(self, 200, {"key": raw, "tail": raw[-6:], "id": kid,
-                    "notice": "完整 Key 仅显示这一次，请立即复制保存"})
+                DB.execute("""INSERT INTO api_keys(id,user_id,name,hash,tail,created,revoked,
+                              group_id,allow_models,ip_allow,quota,spent,expires,enabled)
+                              VALUES(?,?,?,?,?,?,0,?,?,?,?,0,?,1)""",
+                           (kid, uid, name, h, raw[-6:], fmt_ts(now_ts()),
+                            gid, allow, ip_allow, quota, expires))
+            return send(self, 200, {"key": raw, "tail": raw[-6:], "id": kid,
+                "notice": "完整 Key 仅显示这一次，请立即复制保存"})
+
+        if path == "/api/key/update":
+            kid = str(body.get("id") or "")
+            with LOCK:
+                k = DB.one("SELECT * FROM api_keys WHERE id=? AND user_id=?", (kid, uid))
+                if not k:
+                    return send(self, 404, api_error("Key 不存在", "NOT_FOUND"))
+                gid = str(body.get("group_id") or k.get("group_id") or "standard")
+                if not group_by_id(gid):
+                    return send(self, 400, api_error("分组不存在", "BAD_GROUP"))
+                try:
+                    quota = parse_quota(body["quota"]) if "quota" in body else k.get("quota")
+                    expires = parse_expires(body["expires"]) if "expires" in body else k.get("expires")
+                except ValueError as e:
+                    return send(self, 400, api_error(str(e), "BAD_PARAM"))
+                name = ((str(body.get("name") or k.get("name") or "").strip()) or "未命名 Key")[:40]
+                if "ip_allow" in body:
+                    ip_allow = str(body.get("ip_allow") or "").strip()[:800] or None
+                else:
+                    ip_allow = k.get("ip_allow")
+                if "allow_models" in body:
+                    allow = clean_allow_models(body.get("allow_models"), gid)
+                elif gid == k.get("group_id"):
+                    allow = k.get("allow_models")
+                else:
+                    allow = None
+                DB.execute("""UPDATE api_keys SET name=?, group_id=?, quota=?, expires=?,
+                              ip_allow=?, allow_models=? WHERE id=? AND user_id=?""",
+                           (name, gid, quota, expires, ip_allow, allow, kid, uid))
+            return send(self, 200, {"ok": True})
+
+        if path == "/api/key/toggle":
+            kid = str(body.get("id") or "")
+            enabled = 1 if body.get("enabled") else 0
+            with LOCK:
+                DB.execute("UPDATE api_keys SET enabled=? WHERE id=? AND user_id=?", (enabled, kid, uid))
+            return send(self, 200, {"ok": True})
 
         if path == "/api/key/revoke":
             with LOCK:
@@ -489,36 +1739,393 @@ class Handler(BaseHTTPRequestHandler):
                            (body.get("id"), uid))
             return send(self, 200, {"ok": True})
 
-        if path == "/api/recharge":
+        # ---- 充值（模拟支付）
+        if path == "/api/topup":
             try:
-                amt = float(body.get("amount", 0))
-            except (TypeError, ValueError):
-                return send(self, 400, {"error": "invalid amount"})
-            if amt <= 0:
-                return send(self, 400, {"error": "invalid amount"})
-            with LOCK:
-                u = DB.one("SELECT balance FROM users WHERE id=?", (uid,))
-                nb = round(u["balance"] + amt, 2)
-                DB.execute("UPDATE users SET balance=? WHERE id=?", (nb, uid))
-                return send(self, 200, {"ok": True, "balance": nb})
+                with LOCK:
+                    r = perform_topup(uid, str(body.get("product") or "wallet"),
+                                      body.get("amount"), str(body.get("method") or "alipay"))
+            except SubBlocked as e:
+                return send(self, 403, api_error(str(e), "SUB_ACCOUNT_FORBIDDEN"))
+            except ValueError as e:
+                return send(self, 400, api_error(str(e), "BAD_TOPUP"))
+            return send(self, 200, r)
 
+        if path == "/api/recharge":      # 兼容旧接口：等同钱包充值
+            try:
+                with LOCK:
+                    r = perform_topup(uid, "wallet", body.get("amount"), str(body.get("method") or "alipay"))
+            except SubBlocked as e:
+                return send(self, 403, api_error(str(e), "SUB_ACCOUNT_FORBIDDEN"))
+            except ValueError as e:
+                return send(self, 400, api_error(str(e), "BAD_TOPUP"))
+            return send(self, 200, {"ok": True, "balance": r["balance"], "order": r["order"]})
+
+        # ---- 发票（原型：提交即开票，返回票据记录供打印）
+        if path == "/api/invoice":
+            oid = str(body.get("order_id") or "")
+            title = str(body.get("title") or "").strip()[:80]
+            tax_no = str(body.get("tax_no") or "").strip()[:40]
+            email = str(body.get("email") or "").strip()[:120]
+            if not title:
+                return send(self, 400, api_error("请填写发票抬头", "INVOICE_TITLE_REQUIRED"))
+            with LOCK:
+                o = DB.one("SELECT * FROM orders WHERE id=? AND user_id=?", (oid, uid))
+                if not o:
+                    return send(self, 404, api_error("订单不存在", "ORDER_NOT_FOUND"))
+                if o.get("invoiced"):
+                    return send(self, 400, api_error("该订单已开过发票", "ALREADY_INVOICED"))
+                now = now_ts()
+                iid = "inv_" + uuid.uuid4().hex[:8]
+                doc_no = "FP" + cst_now().strftime("%Y%m%d") + str(uuid.uuid4().int % 900000 + 100000)
+                DB.execute("""INSERT INTO invoices(id,user_id,order_ids,title,tax_no,email,amount,doc_no,status,created)
+                              VALUES(?,?,?,?,?,?,?,?,'issued',?)""",
+                           (iid, uid, jdump([oid]), title, tax_no, email, o["pay"], doc_no, now))
+                DB.execute("UPDATE orders SET invoiced=1 WHERE id=?", (oid,))
+                inv = {"id": iid, "order_ids": [oid], "title": title, "tax_no": tax_no,
+                       "email": email, "amount": o["pay"], "doc_no": doc_no,
+                       "status": "issued", "created": now}
+            return send(self, 200, {"ok": True, "invoice": inv})
+
+        # ---- 账户设置
+        if path == "/api/settings":
+            od = str(body.get("deduct_order") or "")
+            if od not in DEDUCT_ORDERS:
+                return send(self, 400, api_error("扣费顺序取值无效", "BAD_SETTING"))
+            with LOCK:
+                DB.execute("UPDATE users SET deduct_order=? WHERE id=?", (od, uid))
+            return send(self, 200, {"ok": True, "deduct_order": od})
+
+        if path == "/api/password":
+            old = str(body.get("old") or "")
+            new = str(body.get("new") or "")
+            new2 = body.get("new2")
+            if len(new) < 6:
+                return send(self, 400, api_error("新密码至少 6 位", "BAD_PASSWORD"))
+            if new2 is not None and new != str(new2):
+                return send(self, 400, api_error("两次输入的新密码不一致", "PASSWORD_MISMATCH"))
+            with LOCK:
+                u = DB.one("SELECT pw_hash, salt FROM users WHERE id=?", (uid,))
+                if not verify_pw(old, u["salt"], u["pw_hash"]):
+                    return send(self, 400, api_error("原密码不正确", "BAD_OLD_PASSWORD"))
+                salt, ph = hash_pw(new)
+                DB.execute("UPDATE users SET pw_hash=?, salt=? WHERE id=?", (ph, salt, uid))
+            return send(self, 200, {"ok": True})
+
+        # ---- 工单（分类 + 正文 + 线程 + 每步邮件通知 + 一键结案）
         if path == "/api/ticket":
+            title = (str(body.get("title") or "").strip() or "无标题")[:60]
+            category = str(body.get("category") or "").strip()
+            if category not in TICKET_CATEGORIES:
+                category = "其他"
+            priority = str(body.get("priority") or "普通").strip()
+            if priority not in TICKET_PRIORITIES:
+                priority = "普通"
+            content = (str(body.get("content") or "").strip() or title)[:4000]
+            now = now_ts()
             with LOCK:
                 tid = "T" + str(DB.next_seq())
-                title = (body.get("title") or "无标题")[:60]
-                DB.execute("""INSERT INTO tickets(id,user_id,title,status,created)
-                              VALUES(?,?,?,'待受理',?)""",
-                           (tid, uid, title, time.strftime("%Y-%m-%d %H:%M")))
-                return send(self, 200, {"ok": True,
-                    "ticket": {"id": tid, "title": title, "status": "待受理"}})
+                sent, note = notify_ticket(
+                    user["email"], tid, title,
+                    "你的工单已提交。\n\n分类：%s\n优先级：%s\n标题：%s\n\n%s\n\n—— 模型网关"
+                    % (category, priority, title, content))
+                DB.execute("""INSERT INTO tickets(id,user_id,title,status,created,category,priority,updated,closed_at)
+                              VALUES(?,?,?,'待受理',?,?,?,?,NULL)""",
+                           (tid, uid, title, fmt_ts(now), category, priority, now))
+                DB.execute("""INSERT INTO ticket_messages(id,ticket_id,sender,body,created,email_sent,email_note)
+                              VALUES(?,?,?,?,?,?,?)""",
+                           ("tm_" + uuid.uuid4().hex[:10], tid, "user", content, now, sent, note))
+            return send(self, 200, {"ok": True, "ticket": {"id": tid, "title": title, "status": "待受理",
+                                                          "category": category, "priority": priority},
+                                    "email_sent": bool(sent), "email_note": note})
 
-        if path == "/api/reset":   # 演示用：只重置当前用户
+        if path == "/api/ticket/reply":
+            tid = str(body.get("id") or "")
+            content = str(body.get("content") or "").strip()[:4000]
+            if not content:
+                return send(self, 400, api_error("回复内容不能为空", "EMPTY_REPLY"))
             with LOCK:
-                DB.execute("UPDATE users SET balance=? WHERE id=?", (SIGNUP_BONUS, uid))
+                t = DB.one("SELECT * FROM tickets WHERE id=? AND user_id=?", (tid, uid))
+                if not t:
+                    return send(self, 404, api_error("工单不存在", "NOT_FOUND"))
+                if t["status"] == "已结案":
+                    return send(self, 400, api_error("工单已结案，如需继续请新建工单", "TICKET_CLOSED"))
+                now = now_ts()
+                sent, note = notify_ticket(user["email"], tid, t["title"],
+                                           "你的工单有新回复：\n\n%s\n\n—— 模型网关" % content)
+                DB.execute("""INSERT INTO ticket_messages(id,ticket_id,sender,body,created,email_sent,email_note)
+                              VALUES(?,?,?,?,?,?,?)""",
+                           ("tm_" + uuid.uuid4().hex[:10], tid, "user", content, now, sent, note))
+                DB.execute("UPDATE tickets SET status='处理中', updated=? WHERE id=?", (now, tid))
+            return send(self, 200, {"ok": True, "status": "处理中", "email_sent": bool(sent), "email_note": note})
+
+        if path == "/api/ticket/close":
+            tid = str(body.get("id") or "")
+            with LOCK:
+                t = DB.one("SELECT * FROM tickets WHERE id=? AND user_id=?", (tid, uid))
+                if not t:
+                    return send(self, 404, api_error("工单不存在", "NOT_FOUND"))
+                if t["status"] == "已结案":
+                    return send(self, 400, api_error("工单已结案", "TICKET_CLOSED"))
+                now = now_ts()
+                sent, note = notify_ticket(user["email"], tid, t["title"], "你的工单已结案。\n\n—— 模型网关")
+                DB.execute("""INSERT INTO ticket_messages(id,ticket_id,sender,body,created,email_sent,email_note)
+                              VALUES(?,?,?,?,?,?,?)""",
+                           ("tm_" + uuid.uuid4().hex[:10], tid, "system", "用户已结案", now, sent, note))
+                DB.execute("UPDATE tickets SET status='已结案', updated=?, closed_at=? WHERE id=?", (now, now, tid))
+            return send(self, 200, {"ok": True, "status": "已结案", "email_sent": bool(sent), "email_note": note})
+
+        # ---- 子账户（主账号视角；子账户本人只读）
+        if path.startswith("/api/sub/") and is_sub:
+            return send(self, 403, api_error("子账户无权管理团队", "SUB_ACCOUNT_FORBIDDEN"))
+
+        if path == "/api/sub/toggle":
+            enabled = 1 if body.get("enabled") else 0
+            with LOCK:
+                DB.execute("UPDATE users SET sub_enabled=? WHERE id=?", (enabled, uid))
+            return send(self, 200, {"ok": True, "sub_enabled": bool(enabled)})
+
+        if path == "/api/sub/invite/create":
+            with LOCK:
+                u = DB.one("SELECT sub_enabled FROM users WHERE id=?", (uid,))
+                if not u or not u.get("sub_enabled"):
+                    return send(self, 403, api_error("请先开启子账户功能", "SUB_DISABLED"))
+                try:
+                    max_uses = max(1, min(1000, int(body.get("max_uses") or 1)))
+                except (TypeError, ValueError):
+                    max_uses = 1
+                try:
+                    days = int(body.get("expires_days") or 0)
+                except (TypeError, ValueError):
+                    days = 0
+                expires = (now_ts() + days * 86400) if days > 0 else None
+                name = (str(body.get("name") or "").strip() or "团队成员邀请")[:40]
+                token = "inv_" + uuid.uuid4().hex[:16]
+                iid = "si_" + uuid.uuid4().hex[:8]
+                DB.execute("""INSERT INTO sub_invites(id,owner_id,token,name,max_uses,used,expires,active,created)
+                              VALUES(?,?,?,?,?,0,?,1,?)""",
+                           (iid, uid, token, name, max_uses, expires, now_ts()))
+            return send(self, 200, {"ok": True, "invite": {
+                "id": iid, "token": token, "name": name, "max_uses": max_uses, "used": 0,
+                "expires": expires, "active": 1}})
+
+        if path == "/api/sub/invite/revoke":
+            with LOCK:
+                DB.execute("UPDATE sub_invites SET active=0 WHERE id=? AND owner_id=?",
+                           (str(body.get("id") or ""), uid))
+            return send(self, 200, {"ok": True})
+
+        if path == "/api/sub/member/create":
+            email = str(body.get("email") or "").strip().lower()
+            password = str(body.get("password") or "")
+            if "@" not in email or len(email) > 120:
+                return send(self, 400, api_error("邮箱格式不正确", "BAD_EMAIL"))
+            if len(password) < 6:
+                return send(self, 400, api_error("密码至少 6 位", "BAD_PASSWORD"))
+            try:
+                capv = parse_quota(body.get("spend_cap"))
+            except ValueError as e:
+                return send(self, 400, api_error(str(e), "BAD_PARAM"))
+            with LOCK:
+                owner = DB.one("SELECT sub_enabled FROM users WHERE id=?", (uid,))
+                if not owner or not owner.get("sub_enabled"):
+                    return send(self, 403, api_error("请先开启子账户功能", "SUB_DISABLED"))
+                if DB.one("SELECT id FROM users WHERE email=?", (email,)):
+                    return send(self, 409, api_error("该邮箱已注册", "DUPLICATE"))
+                salt, ph = hash_pw(password)
+                mid = "u_" + uuid.uuid4().hex[:12]
+                DB.execute("""INSERT INTO users(id,email,pw_hash,salt,balance,created,status,deduct_order,
+                              parent_id,is_sub,spend_cap) VALUES(?,?,?,?,0,?,'active','benefits_first',?,1,?)""",
+                           (mid, email, ph, salt, fmt_ts(now_ts()), uid, capv))
+            return send(self, 200, {"ok": True, "member": {"id": mid, "email": email, "spend_cap": capv}})
+
+        if path == "/api/sub/member/update":
+            mid = str(body.get("id") or "")
+            try:
+                capv = parse_quota(body.get("spend_cap"))
+            except ValueError as e:
+                return send(self, 400, api_error(str(e), "BAD_PARAM"))
+            with LOCK:
+                if not DB.one("SELECT id FROM users WHERE id=? AND parent_id=?", (mid, uid)):
+                    return send(self, 404, api_error("成员不存在", "NOT_FOUND"))
+                DB.execute("UPDATE users SET spend_cap=? WHERE id=?", (capv, mid))
+            return send(self, 200, {"ok": True, "spend_cap": capv})
+
+        if path == "/api/sub/member/status":
+            mid = str(body.get("id") or "")
+            status = str(body.get("status") or "")
+            if status not in ("active", "disabled"):
+                return send(self, 400, api_error("状态取值无效", "BAD_PARAM"))
+            with LOCK:
+                if not DB.one("SELECT id FROM users WHERE id=? AND parent_id=?", (mid, uid)):
+                    return send(self, 404, api_error("成员不存在", "NOT_FOUND"))
+                DB.execute("UPDATE users SET status=? WHERE id=?", (status, mid))
+                if status == "disabled":
+                    DB.execute("DELETE FROM sessions WHERE user_id=?", (mid,))
+            return send(self, 200, {"ok": True, "status": status})
+
+        # ---- 推广分佣
+        if path.startswith("/api/referral/") and is_sub:
+            return send(self, 403, api_error("子账户不能参与推广", "SUB_ACCOUNT_FORBIDDEN"))
+
+        if path == "/api/referral/join":
+            with LOCK:
+                u = DB.one("SELECT * FROM users WHERE id=?", (uid,))
+                if u.get("referral_code"):
+                    code = u["referral_code"]
+                    DB.execute("UPDATE users SET partner=1 WHERE id=?", (uid,))
+                else:
+                    code = None
+                    for _ in range(5):
+                        c = "R" + uuid.uuid4().hex[:6].upper()
+                        if not DB.one("SELECT id FROM users WHERE referral_code=?", (c,)):
+                            code = c
+                            break
+                    if not code:
+                        return send(self, 500, api_error("生成推广码失败，请重试", "CODE_GEN_FAILED"))
+                    DB.execute("UPDATE users SET partner=1, referral_code=? WHERE id=?", (code, uid))
+            return send(self, 200, {"ok": True, "partner": True, "code": code})
+
+        if path == "/api/referral/transfer":
+            try:
+                amt = round(float(body.get("amount")), 2)
+            except (TypeError, ValueError):
+                return send(self, 400, api_error("转余额金额不正确", "BAD_AMOUNT"))
+            if amt < 0.01:
+                return send(self, 400, api_error("转余额金额至少 ¥0.01", "BAD_AMOUNT"))
+            with LOCK:
+                u = DB.one("SELECT partner, commission_balance FROM users WHERE id=?", (uid,))
+                if not u or not u.get("partner"):
+                    return send(self, 403, api_error("请先成为渠道伙伴", "NOT_PARTNER"))
+                cb = round(u.get("commission_balance") or 0, 4)
+                if amt > cb + 1e-9:
+                    return send(self, 400, api_error("可转佣金不足（当前 ¥%.2f）" % cb, "INSUFFICIENT_COMMISSION"))
+                now = now_ts()
+                DB.execute("""UPDATE users SET commission_balance=COALESCE(commission_balance,0)-?,
+                              balance=COALESCE(balance,0)+? WHERE id=?""", (amt, amt, uid))
+                DB.execute("""INSERT INTO payouts(id,user_id,kind,amount,account,status,created,done_at)
+                              VALUES(?,?,'transfer',?,?,'done',?,?)""",
+                           ("po_" + uuid.uuid4().hex[:8], uid, amt, "转为钱包余额", now, now))
+            return send(self, 200, {"ok": True, "amount": amt, "commission_balance": round(cb - amt, 4)})
+
+        if path == "/api/referral/withdraw":
+            account = str(body.get("account") or "").strip()[:120]
+            if not account:
+                return send(self, 400, api_error("请填写收款账户（支付宝 / 微信 / 银行卡）", "ACCOUNT_REQUIRED"))
+            try:
+                amt = round(float(body.get("amount")), 2)
+            except (TypeError, ValueError):
+                return send(self, 400, api_error("提现金额不正确", "BAD_AMOUNT"))
+            if amt < REFERRAL_MIN_WITHDRAW:
+                return send(self, 400, api_error("最低提现 ¥%.2f" % REFERRAL_MIN_WITHDRAW, "BAD_AMOUNT"))
+            with LOCK:
+                u = DB.one("SELECT partner, commission_balance FROM users WHERE id=?", (uid,))
+                if not u or not u.get("partner"):
+                    return send(self, 403, api_error("请先成为渠道伙伴", "NOT_PARTNER"))
+                cb = round(u.get("commission_balance") or 0, 4)
+                if amt > cb + 1e-9:
+                    return send(self, 400, api_error("可提现佣金不足（当前 ¥%.2f）" % cb, "INSUFFICIENT_COMMISSION"))
+                pid = "po_" + uuid.uuid4().hex[:8]
+                now = now_ts()
+                DB.execute("UPDATE users SET commission_balance=COALESCE(commission_balance,0)-? WHERE id=?",
+                           (amt, uid))
+                DB.execute("""INSERT INTO payouts(id,user_id,kind,amount,account,status,created,done_at)
+                              VALUES(?,?,'withdraw',?,?,'pending',?,NULL)""",
+                           (pid, uid, amt, account, now))
+            return send(self, 200, {"ok": True, "payout": {"id": pid, "kind": "withdraw", "amount": amt,
+                                                          "account": account, "status": "pending",
+                                                          "created": now},
+                                    "commission_balance": round(cb - amt, 4)})
+
+        # ---- 兑换码
+        if path == "/api/redeem":
+            try:
+                ensure_not_sub(uid)
+            except SubBlocked as e:
+                return send(self, 403, api_error(str(e), "SUB_ACCOUNT_FORBIDDEN"))
+            code = str(body.get("code") or "").strip().upper()
+            if not code:
+                return send(self, 400, api_error("请输入兑换码", "REDEEM_INVALID"))
+            with LOCK:
+                c = DB.one("SELECT * FROM redeem_codes WHERE UPPER(code)=?", (code,))
+                now = now_ts()
+                if not c:
+                    return send(self, 400, api_error("兑换码不存在", "REDEEM_INVALID"))
+                if c.get("expires") and c["expires"] < now:
+                    return send(self, 400, api_error("兑换码已过期", "REDEEM_EXPIRED"))
+                if (c["used"] or 0) >= (c["max_uses"] or 1):
+                    return send(self, 400, api_error("兑换码已被用完", "REDEEM_USED"))
+                if DB.one("SELECT id FROM redeem_logs WHERE code=? AND user_id=?", (c["code"], uid)):
+                    return send(self, 400, api_error("你已兑换过该兑换码", "REDEEM_DUPLICATE"))
+                kind, val = c["kind"], round(c["value"] or 0, 4)
+                if kind == "wallet":
+                    DB.execute("UPDATE users SET balance=COALESCE(balance,0)+? WHERE id=?", (val, uid))
+                    notice = "兑换成功：钱包到账 ¥%.2f" % val
+                else:
+                    name = {"voucher": "兑换·体验券", "weekly": "兑换·7天卡", "monthly": "兑换·月卡"}[kind]
+                    days = c.get("days") or (7 if kind == "weekly" else 30)
+                    daily = c.get("daily") if kind == "monthly" else None
+                    DB.execute("""INSERT INTO plans(id,user_id,kind,name,total_credit,remaining,daily_allowance,
+                                  daily_used,daily_date,scope_group,valid_from,valid_until,active,created)
+                                  VALUES(?,?,?,?,?,?,?,0,NULL,?,?,?,1,?)""",
+                               ("pl_" + uuid.uuid4().hex[:10], uid, kind, name, val, val, daily,
+                                c.get("scope_group") if kind == "voucher" else None,
+                                now, now + days * 86400, fmt_ts(now)))
+                    notice = "兑换成功：%s 到账 ¥%.2f（%d 天有效）" % (name, val, days)
+                DB.execute("UPDATE redeem_codes SET used=COALESCE(used,0)+1 WHERE code=?", (c["code"],))
+                DB.execute("INSERT INTO redeem_logs(id,code,user_id,kind,value,created) VALUES(?,?,?,?,?,?)",
+                           ("rl_" + uuid.uuid4().hex[:10], c["code"], uid, kind, val, now))
+            return send(self, 200, {"ok": True, "kind": kind, "value": val, "notice": notice})
+
+        # ---- 每日签到
+        if path == "/api/checkin":
+            try:
+                ensure_not_sub(uid)
+            except SubBlocked as e:
+                return send(self, 403, api_error(str(e), "SUB_ACCOUNT_FORBIDDEN"))
+            today = cst_today()
+            with LOCK:
+                if DB.one("SELECT id FROM checkins WHERE user_id=? AND date=?", (uid, today)):
+                    return send(self, 400, api_error("今日已签到，明天再来", "CHECKED_IN"))
+                prev = DB.one("SELECT date, streak FROM checkins WHERE user_id=? ORDER BY date DESC LIMIT 1", (uid,))
+                yday = (cst_now().date() - timedelta(days=1)).strftime("%Y-%m-%d")
+                streak = (prev["streak"] + 1) if (prev and prev["date"] == yday) else 1
+                amount = round(CHECKIN_BASE + (CHECKIN_WEEK_BONUS if streak % 7 == 0 else 0), 2)
+                DB.execute("INSERT INTO checkins(id,user_id,date,amount,streak,ts) VALUES(?,?,?,?,?,?)",
+                           ("ck_" + uuid.uuid4().hex[:10], uid, today, amount, streak, now_ts()))
+                DB.execute("UPDATE users SET balance=COALESCE(balance,0)+? WHERE id=?", (amount, uid))
+                bal = DB.one("SELECT balance FROM users WHERE id=?", (uid,))["balance"]
+            return send(self, 200, {"ok": True, "date": today, "amount": amount, "streak": streak,
+                                    "balance": round(bal or 0, 8)})
+
+        if path == "/api/reset":   # 演示用：只重置当前用户（主账号连同名下子账户数据）
+            with LOCK:
+                for m in DB.query("SELECT id FROM users WHERE parent_id=?", (uid,)):
+                    DB.execute("DELETE FROM api_keys WHERE user_id=?", (m["id"],))
+                    DB.execute("DELETE FROM usage WHERE user_id=? OR payer_id=?", (m["id"], m["id"]))
+                    DB.execute("DELETE FROM sessions WHERE user_id=?", (m["id"],))
+                    DB.execute("DELETE FROM tickets WHERE user_id=?", (m["id"],))
+                    DB.execute("DELETE FROM users WHERE id=?", (m["id"],))
+                DB.execute("DELETE FROM ticket_messages WHERE ticket_id IN (SELECT id FROM tickets WHERE user_id=?)", (uid,))
+                DB.execute("DELETE FROM tickets WHERE user_id=?", (uid,))
+                DB.execute("DELETE FROM sub_invites WHERE owner_id=?", (uid,))
+                DB.execute("DELETE FROM commissions WHERE partner_id=? OR buyer_id=?", (uid, uid))
+                DB.execute("DELETE FROM payouts WHERE user_id=?", (uid,))
+                DB.execute("DELETE FROM redeem_logs WHERE user_id=?", (uid,))
+                DB.execute("DELETE FROM checkins WHERE user_id=?", (uid,))
                 DB.execute("DELETE FROM api_keys WHERE user_id=?", (uid,))
                 DB.execute("DELETE FROM usage WHERE user_id=?", (uid,))
-                DB.execute("DELETE FROM tickets WHERE user_id=?", (uid,))
-                return send(self, 200, {"ok": True})
+                DB.execute("DELETE FROM plans WHERE user_id=?", (uid,))
+                DB.execute("DELETE FROM orders WHERE user_id=?", (uid,))
+                DB.execute("DELETE FROM invoices WHERE user_id=?", (uid,))
+                if user.get("parent_id"):
+                    return send(self, 200, {"ok": True})
+                DB.execute("""UPDATE users SET balance=?, deduct_order='benefits_first', spend_cap=NULL,
+                              referral_code=NULL, referred_by=NULL, partner=0,
+                              commission_balance=0, total_commission=0 WHERE id=?""",
+                           (SIGNUP_BONUS, uid))
+                grant_signup(uid)
+            return send(self, 200, {"ok": True})
 
         return send(self, 404, {"error": "not found"})
 
@@ -526,14 +2133,14 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     ENV_PORT = os.environ.get("PORT")
     PORT = int(ENV_PORT or "8765")
-    # 平台注入 PORT（WorkBuddy sites / Render）即视为云端 → 绑 0.0.0.0；本地默认绑回环
     ON_CLOUD = bool(ENV_PORT) or bool(os.environ.get("RENDER") or os.environ.get("IS_RENDER"))
     HOST = "0.0.0.0" if ON_CLOUD else "127.0.0.1"
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     show = HOST
     print("=" * 60)
-    print(" AI 模型聚合网关 · 用户体系版  " + ("（云端）" if ON_CLOUD else "（本地）"))
+    print(" AI 模型聚合网关 · 分组计费版（P0+P1）  " + ("（云端）" if ON_CLOUD else "（本地）"))
     print(" 数据库   %s%s" % (DB.mode, "  [DATABASE_URL]" if DB.pg else "  [本地文件]"))
+    print(" 分组     %s" % " / ".join(g["name"] for g in groups_all()))
     print(" 监听     %s:%d" % (HOST, PORT))
     print(" 落地页   http://%s:%d/" % (show, PORT))
     print(" 登录页   http://%s:%d/login" % (show, PORT))

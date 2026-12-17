@@ -42,6 +42,25 @@ def enabled():
     return bool(pwd)
 
 
+def send_text(to_email, subject, body):
+    """发送普通文本邮件（工单进度通知等）。返回 (ok, msg)。未配置授权码 → (False, 演示模式原因)。"""
+    user, pwd = load_config()
+    if not pwd:
+        return False, "未配置邮箱授权码（演示模式，未真发邮件）"
+    try:
+        msg = MIMEText(body, "plain", "utf-8")
+        msg["Subject"] = Header(subject, "utf-8")
+        msg["From"] = user
+        msg["To"] = to_email
+        s = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=20)
+        s.login(user, pwd)
+        s.sendmail(user, [to_email], msg.as_string())
+        s.quit()
+        return True, "邮件已发送到 %s" % to_email
+    except Exception as e:
+        return False, "邮件发送失败：%s" % str(e)[:120]
+
+
 def send_code(to_email, code, purpose="找回密码"):
     """
     发送验证码邮件。返回 (ok:bool, msg:str)

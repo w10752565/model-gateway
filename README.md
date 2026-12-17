@@ -169,3 +169,58 @@ https://model-gateway.onrender.com
 
 *生成：2026-12-17 ｜ 对应手册 v1.2 送审版 ｜ Claw*
 
+---
+
+## 八、P0+P1：分组计费内核 + 控制台（2026-12-17 升级）
+
+仿 HeyRoute 功能结构（自有品牌、中文界面，不照抄其名称/文案/logo）：
+
+- **P0 计费内核**
+  - 分组：`standard` 标准(50%) / `fast` 高速(35%) / `claude`(20%) / `gpt`(25%)；12 个模型双价（官方标价 ↔ 本站价 = 标价 × 分组折扣）
+  - Key 限制：分组、允许模型、IP 白名单(CIDR)、消费封顶、过期时间、启停/吊销；细分错误码 `invalid_api_key / api_key_disabled / api_key_expired / ip_not_allowed / model_not_found / model_not_allowed_for_key / api_key_quota_exhausted / insufficient_user_quota`
+  - 分项计费：Input / Cache read / Cache write / Output × 标价 × 分组折扣（模拟：单轮写 10% 缓存，多轮命中 50% 缓存读）
+  - 四层余额：体验券 → 月卡(每日额度，CST 0 点重置) → 7天卡(整池) → 钱包；可切「钱包优先」；单请求可跨层拆扣
+  - 注册送 ¥88 钱包 + ¥8 新人体验券（限标准分组，30 天）
+  - 订单 / 发票（模拟支付，不接真渠道）
+- **P1 控制台**：总览 / API Key / API 用量(按 Key 分段柱图+RPM/TPM) / 用量日志(消费·错误·充值 tab + 成本明细展开) / 充值·订单·发票 / 工单 / 账户设置(改密码)
+- 数据库：老库自动补列迁移；备份导出/还原(backup_db.py / restore_db.py) 已同步新增 5 张表
+- 自测：`python test_p0p1.py`（临时目录独立实例，不碰正式数据，90 项断言）
+
+---
+
+## 九、P2：子账户 / 推广分佣 / 兑换码 / 签到 / 工单升级（2026-12-17）
+
+- **子账户（团队）**
+  - 主账号开关 `users.sub_enabled`（默认关）：关闭时邀请失效、成员 Key 调用返回 `403 sub_accounts_disabled`
+  - 邀请链接（`/login?invite=TOKEN`）：限人数 `max_uses` + 有效期 `expires_days` + 可撤销；注册即成为子账户（无注册赠金/体验券）
+  - 主账号可直接新建成员（邮箱 + 初始密码 + 消费封顶）
+  - 成员独立登录、独立 Key、独立用量/日志；**费用从主账号余额按扣费顺序扣**（usage 记 `payer_id` / `member_email`，主账号总览/日志/日图可看成员归属；子账户总览只统计自己、余额与卡券显示主账号的）
+  - 成员消费封顶 `spend_cap`：累计实扣 ≥ 封顶返回 `402 member_quota_exhausted`；可随时改封顶 / 停用启用
+  - 子账户禁止：充值/买套餐（`403 SUB_ACCOUNT_FORBIDDEN`）、兑换码、签到、推广分佣、子账户管理
+- **推广分佣**
+  - 自助成为渠道伙伴 → 生成专属推广码 `RXXXXXX`，链接 `/login?ref=CODE`；注册时归因锁定 `users.referred_by`
+  - 等级按「有效付费用户数」（被推荐人至少 1 笔已支付订单）：L1 推广员 10%（0 起）/ L2 金牌推广 15%（≥3）/ L3 城市合伙人 20%（≥10）
+  - 每笔被推荐人已支付订单按推荐人当下等级记佣金（`commissions` 表 + `commission_balance/total_commission`）
+  - 佣金可「转余额」（即时入钱包）或「申请提现」（最低 ¥1，生成 `payouts` 待处理单）
+- **兑换码**：管理员 `POST /api/admin/redeem/gen`（请求头 `X-Admin-Token: $BACKUP_TOKEN`，默认 `gw-backup-2026-claw`）批量生成；kind = `wallet` / `voucher` / `weekly` / `monthly`，可设 `value / days / daily / scope_group / max_uses / expires_days / count`；用户侧 `POST /api/redeem` 兑换（错误码 `REDEEM_INVALID / REDEEM_EXPIRED / REDEEM_USED / REDEEM_DUPLICATE`），日志 tab 新增「兑换」
+- **每日签到**：`POST /api/checkin` 每日一次（北京时间自然日），基础 ¥0.10，连续第 7 天（及每满 7 天）额外 ¥0.50；断签重置；记录 `checkins` 表
+- **工单升级**：分类（配额、计费与退款 / API 与模型调用 / Key 与账户 / 子账户与团队 / 推广与佣金 / 其他）+ 优先级（普通/高/紧急）+ 正文；线程消息 `ticket_messages`（user / system）；每一步（提交、回复、结案）发邮件通知（`mailer.send_text`，未配授权码则记演示备注 `email_sent=0`）；一键结案后不可再回复（`TICKET_CLOSED`）
+- 控制台：新增「子账户」「推广分佣」页；充值页加兑换码面板；总览加签到按钮与子账户提示条；工单页重做（分类/优先级/摘要/线程弹窗/回复/结案）；日志加「兑换」tab；登录页支持 `?invite=` / `?ref=` 自动切注册并归因
+- 备份：`backup_db.py` / `restore_db.py` / `/api/backup/export` 表清单已补 7 张新表；`/api/reset` 主账号重置会清名下成员与邀请
+- 自测：`python test_p2.py`（P2 105 项断言）+ `python test_p0p1.py`（回归 90 项）全过
+
+---
+
+## 十、控制台改版：参考 HeyRoute 的数据看板布局（2026-12-17）
+
+- **`/api/overview` 新增 `dash` 数据块**（原字段全部保留）：陪伴天数 `days_with_us`、连续活跃 `streak`、近 7 天活跃桶 `activity`、请求总数/尝试数/成功率、近 7 天实付/官网价/节省/缓存价值、使用类型画像 `persona`（新手上路/轻量问答者/均衡使用者/内容产出者/深度推理者）、Top5 模型分布 `model_top`、活跃度排名 `percentile`（按付费账号归并，前 N%）、连续活跃里程碑 5/10/15 天、模型数/分组数；全部由 `usage` 实时汇总，不新增表。
+  - 缓存价值 = Σ 命中 tokens ×(输入标价 − 缓存读标价)× 分组折扣 / 1e6，与 `compute_cost` 口径一致。
+  - 子账户口径：只统计自己的用量；余额仍显示主账号。
+- **`web/console.html` 重构（浅色主题 + 左侧分组导航）**：
+  - 侧栏分组：数据看板 / 开发者（API Key、使用日志、API 用量）/ 钱包（钱包总览）/ 团队与营销（子账户、渠道推广）/ 帮助与支持（消息与支持、模型与接入）；底部账号区保留「账户设置 / 退出登录」。
+  - 顶栏：首页 / 控制台 / 模型 / 帮助与支持 + 中文 chip + 邮箱 · 钱包余额。
+  - 数据看板：提示条（近 7 天失败调用 → 一键跳到「使用日志 · 错误」tab）、问候卡（陪伴 N 天 + 近 7 天活跃度柱）、四张 KPI（请求总数 / Token 用量 / 为你节省 / 当前余额+补充额度）、三张卡（使用类型+连续活跃里程碑 / 模型与接口成功率+调用分布 / 成本与节省实际支付+官网价成本+缓存价值）。
+  - 「模型价目 + 快速开始 curl」移到新页「模型与接入」；「我的卡 / 券」移到「钱包总览」。
+- **自测**：新增 `test_dash.py`（61 项：看板指标/画像/排名/缓存价值/子账户口径/页面元素），三套合计 **PASS 256 / FAIL 0**；另用本机 Chrome 真实浏览器（CDP）登录演示账号，逐项点击 9 个菜单 + 「查看错误日志」「补充额度」，展开错误明细，无 JS 错误；1440 宽整页截图见仓库上级目录 `控制台数据看板_验收截图.png`。
+- 原型说明：模型仍为模拟、支付仍为模拟；未推送未部署。
+

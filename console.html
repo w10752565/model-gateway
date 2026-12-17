@@ -1,0 +1,1352 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>控制台 · 模型网关</title>
+<style>
+  :root{
+    --bg:#f4f5f7;--bg2:#ffffff;--card:#ffffff;--card2:#f6f7f9;--line:#e7e9ee;
+    --ink:#15181d;--sub:#5c6573;--dim:#98a1b0;--brand:#16a34a;--brand2:#22c55e;
+    --cyan:#0e9f6e;--ok:#16a34a;--warn:#d97706;--bad:#dc2626;--blue:#2563eb;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    font-size:14px;line-height:1.6}
+  a{color:inherit}
+  .app{display:flex;min-height:100vh}
+  .side{width:232px;background:var(--bg2);border-right:1px solid var(--line);
+    display:flex;flex-direction:column;position:sticky;top:0;height:100vh;flex-shrink:0}
+  .brand{display:flex;align-items:center;gap:10px;padding:20px 18px 14px;font-weight:800;font-size:17px}
+  .brand .dot{width:30px;height:30px;border-radius:9px;
+    background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff;
+    display:flex;align-items:center;justify-content:center;font-size:15px}
+  .menu{padding:4px 10px 14px;flex:1;overflow-y:auto}
+  .mgroup{margin-bottom:12px}
+  .mgroup-t{font-size:11.5px;color:var(--dim);padding:8px 12px 4px;font-weight:600;letter-spacing:.5px}
+  .menu a{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:9px;
+    color:var(--sub);cursor:pointer;margin:2px 0;font-weight:500;font-size:13.5px}
+  .menu a:hover{background:var(--card2);color:var(--ink)}
+  .menu a.active{background:#eceff3;color:var(--ink);font-weight:700}
+  .menu .ic{width:18px;text-align:center;font-size:14px}
+  .side-foot{padding:14px 14px;border-top:1px solid var(--line);color:var(--dim);font-size:12px}
+  .right{flex:1;min-width:0;display:flex;flex-direction:column}
+  .topbar{height:56px;background:var(--bg2);border-bottom:1px solid var(--line);
+    display:flex;align-items:center;justify-content:space-between;padding:0 28px;
+    position:sticky;top:0;z-index:50;gap:16px}
+  .tnav{display:flex;gap:22px;align-items:center;flex-wrap:wrap}
+  .tlink{color:var(--sub);font-size:13.5px;text-decoration:none;cursor:pointer;font-weight:500}
+  .tlink:hover{color:var(--ink)}
+  .tlink.on{color:var(--ink);font-weight:700}
+  .tright{display:flex;align-items:center;gap:12px;font-size:12.5px;color:var(--sub);white-space:nowrap}
+  .chip{padding:3px 10px;border:1px solid var(--line);border-radius:999px;background:var(--card2);font-size:12px;color:var(--sub)}
+  .main{flex:1;padding:22px 28px 44px;max-width:1320px;width:100%;min-width:0}
+  .phead{margin-bottom:16px}
+  .phead h1{font-size:22px;margin:0;font-weight:800;letter-spacing:.2px}
+  .page{display:none}
+  .page.show{display:block}
+  .cards{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:16px}
+  .card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;min-width:0}
+  .card .lbl{color:var(--sub);font-size:12.5px}
+  .card .val{font-size:24px;font-weight:800;margin-top:6px;word-break:break-all}
+  .card .val.c{color:var(--cyan)}
+  .card .val.g{color:var(--ok)}
+  .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px 22px;margin-bottom:16px}
+  .panel h3{margin:0 0 14px;font-size:15.5px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+  .panel h3 .sub{color:var(--dim);font-size:12px;font-weight:400}
+  table{width:100%;border-collapse:collapse;font-size:13px}
+  th,td{padding:10px 12px;text-align:left;border-bottom:1px solid var(--line);vertical-align:middle}
+  th{color:var(--sub);font-weight:600;font-size:12px;background:#f8f9fb}
+  tr:last-child td{border-bottom:none}
+  .btn{padding:9px 16px;border-radius:9px;border:none;cursor:pointer;font-weight:600;font-size:13px;font-family:inherit}
+  .btn-primary{background:#111418;color:#fff}
+  .btn-primary:hover{background:#262b33}
+  .btn-ghost{background:#fff;color:var(--ink);border:1px solid var(--line)}
+  .btn-ghost:hover{background:var(--card2)}
+  .btn-danger{background:#fef2f2;color:var(--bad);border:1px solid #fecaca}
+  .btn-sm{padding:5px 10px;font-size:12px;border-radius:8px}
+  .btn-xs{padding:3px 9px;font-size:11px;border-radius:7px}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+  .tag{padding:3px 9px;border-radius:6px;font-size:11.5px;font-weight:600;white-space:nowrap}
+  .t-ok{background:#eafaf0;color:#15803d}
+  .t-bad{background:#fef2f2;color:var(--bad)}
+  .t-warn{background:#fff7e6;color:#b45309}
+  .t-info{background:#eff6ff;color:#1d4ed8}
+  .modal{position:fixed;inset:0;background:rgba(15,23,42,.42);display:none;align-items:center;justify-content:center;z-index:100;padding:16px}
+  .modal.show{display:flex}
+  .modal-box{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px;width:480px;max-width:94vw;max-height:92vh;overflow:auto;box-shadow:0 20px 50px rgba(15,23,42,.18)}
+  .modal-box h3{margin:0 0 16px}
+  .field{margin:13px 0}
+  .field label{display:block;color:var(--sub);font-size:12.5px;margin-bottom:6px}
+  .field input,.field select,.field textarea{width:100%;padding:9px 12px;background:#fff;border:1px solid var(--line);
+    border-radius:8px;color:var(--ink);font-size:13.5px;font-family:inherit}
+  .field textarea{min-height:64px;resize:vertical}
+  .row2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .key-show{background:#0f172a;border:1px solid #1e293b;border-radius:10px;padding:14px;
+    font-family:Consolas,monospace;font-size:13px;color:#5eead4;word-break:break-all;margin:12px 0}
+  .toast{position:fixed;top:20px;right:20px;background:#111418;color:#fff;
+    padding:12px 18px;border-radius:10px;z-index:200;display:none;font-size:13.5px;max-width:360px;box-shadow:0 10px 30px rgba(0,0,0,.2)}
+  .toast.show{display:block}
+  .empty{color:var(--dim);text-align:center;padding:26px;font-size:13px}
+  .mono{font-family:Consolas,monospace}
+  .dim{color:var(--dim);font-size:12px}
+  .sub{color:var(--sub)}
+  .ok{color:var(--ok)}
+  .bad{color:var(--bad)}
+  .lnk{color:var(--blue);cursor:pointer;font-size:12px}
+  .side-foot.acct{padding:14px 14px;display:flex;align-items:center;gap:10px;color:var(--ink)}
+  .avatar{width:34px;height:34px;flex-shrink:0;border-radius:50%;
+    background:linear-gradient(135deg,#111418,#374151);color:#fff;
+    display:flex;align-items:center;justify-content:center;font-weight:800;font-size:15px}
+  .acct-info{min-width:0;flex:1}
+  .acct-info .email{font-size:12.5px;color:var(--ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .acct-links{display:flex;gap:10px;margin-top:2px}
+  .acct-links a{color:var(--sub);font-size:11.5px;cursor:pointer}
+  .acct-links a:hover{color:var(--blue)}
+  /* 数据看板 */
+  .tipbar{display:flex;align-items:center;gap:12px;background:var(--card);border:1px solid var(--line);
+    border-radius:14px;padding:13px 18px;margin-bottom:14px}
+  .tip-ic{width:30px;height:30px;border-radius:50%;background:#eef2ff;color:#4f6bff;
+    display:flex;align-items:center;justify-content:center;font-weight:800;flex-shrink:0}
+  .tip-tx{flex:1;min-width:0;font-size:13px;color:var(--sub)}
+  .tip-tx b{color:var(--ink);font-size:13.5px;margin-right:8px}
+  .banner{background:#fff;border:1px solid var(--line);border-radius:14px;padding:16px 20px;margin-bottom:14px}
+  .hero{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px 26px;
+    margin-bottom:14px;display:flex;justify-content:space-between;gap:24px;align-items:flex-end}
+  .hero-k{font-size:12px;color:var(--dim);font-weight:700;letter-spacing:.6px;margin-bottom:8px}
+  .hero-l h2{margin:0;font-size:25px;font-weight:800;letter-spacing:.2px}
+  .hero-sub{color:var(--sub);font-size:13px;margin-top:8px;display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+  .hero-r{text-align:right;flex-shrink:0}
+  .hero-rank{font-size:12px;color:var(--sub);margin-bottom:8px}
+  .spark{display:flex;align-items:flex-end;gap:4px;height:44px;justify-content:flex-end}
+  .spark i{display:block;width:12px;border-radius:3px;background:#e5e9f0;min-height:5px}
+  .spark i.on{background:linear-gradient(180deg,var(--brand),var(--brand2))}
+  .spark-lbl{font-size:11px;color:var(--dim);margin-top:4px}
+  .checkin{display:inline-flex;gap:8px;align-items:center}
+  .kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-bottom:14px}
+  .kpi{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px 18px;
+    display:flex;flex-direction:column;min-width:0}
+  .kpi-head{display:flex;align-items:center;gap:8px;margin-bottom:10px}
+  .ki{width:30px;height:30px;border-radius:9px;background:var(--card2);border:1px solid var(--line);
+    display:flex;align-items:center;justify-content:center;font-size:14px;flex-shrink:0}
+  .kl{font-size:12.5px;color:var(--sub);flex:1;display:flex;align-items:center;justify-content:space-between;gap:6px}
+  .kv{font-size:27px;font-weight:800;letter-spacing:-.5px;line-height:1.2;word-break:break-all}
+  .kv.g{color:var(--brand)}
+  .ks{font-size:11.5px;color:var(--dim);margin-top:6px}
+  .knote{font-size:11px;color:var(--dim);margin-top:8px;padding-top:8px;border-top:1px dashed var(--line);line-height:1.55}
+  .d3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px}
+  .dcard{margin-bottom:0}
+  .dcard h3{margin-bottom:12px;font-size:15px}
+  .persona{font-size:22px;font-weight:800;margin:2px 0 6px}
+  .act-chip{display:inline-block;margin:10px 0 12px;background:#eafaf0;color:#15803d;
+    border-radius:999px;padding:4px 12px;font-size:12px;font-weight:600}
+  .milestones{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+  .mile{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px 8px;text-align:center}
+  .mile .md{font-weight:800;font-size:14px}
+  .mile .ml{font-size:11px;color:var(--dim);margin-top:2px}
+  .mile.done{background:#f0fdf4;border-color:#bbf7d0}
+  .mile.done .md{color:var(--brand)}
+  .mile.done .ml{color:#15803d}
+  .minirow{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px}
+  .mini{background:var(--card2);border:1px solid var(--line);border-radius:10px;padding:10px}
+  .mini .ml{font-size:11px;color:var(--dim)}
+  .mini .mv{font-size:15px;font-weight:800;margin-top:2px}
+  .mrow{margin-bottom:11px}
+  .mrow-t{display:flex;justify-content:space-between;font-size:12px;margin-bottom:5px;gap:8px}
+  .mrow-t span{color:var(--sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .mbar{height:7px;border-radius:5px;background:#eef0f3;overflow:hidden}
+  .mbar i{display:block;height:100%;border-radius:5px;background:linear-gradient(90deg,var(--brand),var(--brand2))}
+  .foot-note{font-size:11.5px;color:var(--dim);margin-top:10px;padding-top:10px;border-top:1px dashed var(--line)}
+  .bigsave{font-size:30px;font-weight:800;color:var(--brand);letter-spacing:-.5px;line-height:1.2}
+  .costrows{margin-top:16px;display:flex;flex-direction:column;gap:8px}
+  .crow{display:flex;justify-content:space-between;background:var(--card2);border:1px solid var(--line);
+    border-radius:10px;padding:10px 12px;font-size:13px;color:var(--sub)}
+  .crow b{color:var(--ink)}
+  /* 套餐卡 */
+  .plan-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  .plan{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:16px}
+  .plan-h{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+  .badge{background:#eef2ff;color:#3b5bdb;font-size:11px;font-weight:700;padding:2px 8px;border-radius:5px}
+  .plan-amt{font-size:19px;font-weight:800;color:var(--cyan)}
+  .bar{height:6px;background:#e8ebf0;border-radius:4px;overflow:hidden;margin:8px 0}
+  .bar i{display:block;height:100%;background:linear-gradient(90deg,var(--brand),var(--brand2))}
+  /* tabs */
+  .tabs{display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap}
+  .tab{padding:6px 14px;border-radius:8px;cursor:pointer;font-size:13px;color:var(--sub);background:var(--card2);border:1px solid transparent}
+  .tab.active{color:var(--ink);border-color:#d9dde5;background:#fff;font-weight:600}
+  /* 日志明细 */
+  .lrow{cursor:pointer}
+  .lrow:hover td{background:#f8f9fb}
+  .ldetail td{background:#fafbfc;padding:16px 18px}
+  .dgrid{display:grid;grid-template-columns:repeat(2,1fr);gap:6px 24px;margin-bottom:10px;font-size:12.5px}
+  table.mini{font-size:12.5px;margin-top:6px}
+  table.mini th,table.mini td{padding:7px 10px}
+  table.mini .sum td{color:var(--sub);font-weight:600}
+  /* 图表 */
+  .chart{display:flex;gap:8px;align-items:flex-end;height:230px;padding:8px 4px 0;overflow-x:auto}
+  .col{flex:1;min-width:36px;display:flex;flex-direction:column;align-items:center;height:100%}
+  .colval{height:16px;font-size:10px;color:var(--dim);white-space:nowrap}
+  .stack{height:170px;width:100%;max-width:44px;display:flex;flex-direction:column-reverse;justify-content:flex-start;gap:2px}
+  .stack i{display:block;width:100%;border-radius:3px 3px 0 0;min-height:2px}
+  .collbl{font-size:11px;color:var(--dim);margin-top:6px}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;margin-bottom:12px;font-size:12px;color:var(--sub)}
+  .lg{display:inline-flex;align-items:center;gap:6px}
+  .lg i{width:10px;height:10px;border-radius:3px;display:inline-block}
+  /* 充值 */
+  .prod-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  .prod{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:6px}
+  .prod .t{font-weight:700}
+  .prod .p{font-size:20px;font-weight:800;color:var(--cyan)}
+  .prod .btn{margin-top:auto}
+  .chk{display:inline-flex;align-items:center;gap:6px;margin:3px 12px 3px 0;font-size:12.5px;color:var(--ink)}
+  .chk input{width:auto;padding:0}
+  .code{background:#0f172a;border:1px solid #1e293b;border-radius:8px;padding:12px;font-family:Consolas,monospace;
+    font-size:12px;color:#c7d2fe;white-space:pre-wrap;word-break:break-all;margin:8px 0 0}
+  .ops{white-space:nowrap}
+  .ops .btn{margin:2px 4px 2px 0}
+  /* 工单线程 */
+  .msg-b{max-width:86%;padding:9px 12px;border-radius:10px;font-size:13px;white-space:pre-wrap;word-break:break-word}
+  .msg-user{align-self:flex-end;background:#eff6ff;border:1px solid #bfdbfe}
+  .msg-system{align-self:center;background:var(--card2);border:1px solid var(--line);color:var(--sub);font-size:12px}
+  .msg-meta{font-size:11px;color:var(--dim);margin-top:3px}
+  .inline-in{width:90px;padding:5px 8px;background:#fff;border:1px solid var(--line);border-radius:6px;color:var(--ink);font-size:12.5px}
+  @media(max-width:1100px){.d3{grid-template-columns:1fr}.kpis{grid-template-columns:repeat(2,1fr)}}
+  @media(max-width:960px){.side{width:64px}.brand span:last-child,.mgroup-t,.menu a span:last-child,.acct-info,.tright .who{display:none}
+    .side-foot.acct{justify-content:center;padding:14px 0}.menu a{justify-content:center}
+    .cards{grid-template-columns:repeat(2,1fr)}.main{padding:16px}.plan-grid,.prod-grid{grid-template-columns:1fr}
+    .topbar{padding:0 16px}.row2{grid-template-columns:1fr}.hero{flex-direction:column;align-items:flex-start}.hero-r{text-align:left}
+    .spark{justify-content:flex-start}}
+</style>
+</head>
+<body>
+<div class="app">
+  <aside class="side">
+    <div class="brand"><span class="dot">⚡</span><span>模型网关</span></div>
+    <div class="menu" id="menu">
+      <div class="mgroup">
+        <div class="mgroup-t">数据看板</div>
+        <a data-p="overview" class="active"><span class="ic">📊</span><span>数据看板</span></a>
+      </div>
+      <div class="mgroup">
+        <div class="mgroup-t">开发者</div>
+        <a data-p="keys"><span class="ic">🔑</span><span>API Key</span></a>
+        <a data-p="logs"><span class="ic">🧾</span><span>使用日志</span></a>
+        <a data-p="usage"><span class="ic">📈</span><span>API 用量</span></a>
+      </div>
+      <div class="mgroup">
+        <div class="mgroup-t">钱包</div>
+        <a data-p="billing"><span class="ic">👛</span><span>钱包总览</span></a>
+      </div>
+      <div class="mgroup">
+        <div class="mgroup-t">团队与营销</div>
+        <a data-p="sub"><span class="ic">👥</span><span>子账户</span></a>
+        <a data-p="referral"><span class="ic">📣</span><span>渠道推广</span></a>
+      </div>
+      <div class="mgroup">
+        <div class="mgroup-t">帮助与支持</div>
+        <a data-p="tickets"><span class="ic">🎫</span><span>消息与支持</span></a>
+        <a data-p="models"><span class="ic">🧩</span><span>模型与接入</span></a>
+      </div>
+    </div>
+    <div class="side-foot acct" id="acctBox">
+      <div class="avatar" id="avatar">U</div>
+      <div class="acct-info"><div class="email" id="acctEmail">—</div>
+        <div class="acct-links"><a onclick="go('account')">账户设置</a><a onclick="logout()">退出登录</a></div></div>
+    </div>
+  </aside>
+
+  <div class="right">
+    <header class="topbar">
+      <div class="tnav">
+        <a class="tlink" href="/">首页</a>
+        <a class="tlink on" href="/console">控制台</a>
+        <a class="tlink" onclick="go('models')">模型</a>
+        <a class="tlink" onclick="go('tickets')">帮助与支持</a>
+      </div>
+      <div class="tright">
+        <span class="chip">中文</span>
+        <span class="who"><span id="topEmail">—</span> · 钱包 <b id="balTop">¥0</b></span>
+      </div>
+    </header>
+    <main class="main">
+      <div class="phead"><h1 id="pageTitle">数据看板</h1></div>
+
+    <!-- 数据看板 -->
+    <div class="page show" id="p-overview">
+      <div class="banner" id="subBanner" style="display:none"></div>
+      <div class="tipbar">
+        <div class="tip-ic">!</div>
+        <div class="tip-tx"><b>首字慢、经常断流？</b><span id="tipText">正在检查近 7 天调用情况…</span></div>
+        <button class="btn btn-ghost btn-sm" onclick="goLogsError()">查看错误日志</button>
+      </div>
+      <div class="hero">
+        <div class="hero-l">
+          <div class="hero-k">使用概览</div>
+          <h2 id="heroTitle">已陪伴你使用 AI 处理工作 1 天。</h2>
+          <div class="hero-sub">
+            <span id="hero7">近 7 天调用 0 次</span>
+            <span id="heroActive">连续活跃 0 天</span>
+            <span id="checkinBox" class="checkin"></span>
+          </div>
+        </div>
+        <div class="hero-r">
+          <div class="hero-rank" id="heroRank">近 7 天同活跃度 —</div>
+          <div class="spark" id="heroSpark"></div>
+          <div class="spark-lbl">近 7 天活跃度</div>
+        </div>
+      </div>
+      <div class="kpis">
+        <div class="kpi">
+          <div class="kpi-head"><span class="ki">📊</span><span class="kl">请求总数</span></div>
+          <div class="kv" id="k-req">0</div>
+          <div class="ks">历史成功请求</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-head"><span class="ki">🧮</span><span class="kl">Token 用量</span></div>
+          <div class="kv" id="k-tok">0</div>
+          <div class="ks">累计处理的上下文</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-head"><span class="ki">💰</span><span class="kl">为你节省</span></div>
+          <div class="kv g" id="k-save">¥0.00</div>
+          <div class="ks">近 7 天对比官网标价估算</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-head"><span class="ki">👛</span><span class="kl">当前余额 <button class="btn btn-ghost btn-xs" onclick="go('billing')">补充额度</button></span></div>
+          <div class="kv" id="k-bal">¥0.00</div>
+          <div class="ks">可继续使用的钱包余额</div>
+          <div class="knote">余额已按 ¥ 真实币种显示；扣费按输入 / 缓存 / 输出分项实际用量计算。</div>
+        </div>
+      </div>
+      <div class="d3">
+        <div class="panel dcard">
+          <h3>使用类型</h3>
+          <div class="persona" id="d-persona">—</div>
+          <p class="dim" id="d-persona-desc" style="margin:0;min-height:38px;line-height:1.6">—</p>
+          <div class="act-chip" id="d-rank2">—</div>
+          <div class="dim" style="margin-bottom:8px">连续活跃</div>
+          <div class="milestones" id="d-miles"></div>
+        </div>
+        <div class="panel dcard">
+          <h3>模型与接口</h3>
+          <div class="minirow" id="d-minis"></div>
+          <div id="d-mbars"></div>
+          <div class="foot-note" id="d-mfoot"></div>
+        </div>
+        <div class="panel dcard">
+          <h3>成本与节省</h3>
+          <div class="bigsave" id="d-save7">¥0.00</div>
+          <div class="dim">近 7 天按官网价估算节省</div>
+          <div class="costrows" id="d-costrows"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- API Key -->
+    <div class="page" id="p-keys">
+      <div class="panel"><h3>API Key <button class="btn btn-primary btn-sm" onclick="openKeyModal()">+ 创建 Key</button></h3>
+        <table><thead><tr><th>名称</th><th>Key</th><th>分组</th><th>已用 / 封顶</th><th>过期时间</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody id="keyBody"></tbody></table>
+        <p class="dim" style="margin:14px 0 0">一个 Key 只能调用所属分组的模型，按该分组折扣计费。后台只存哈希 + 尾号；建议一设备一个 Key，泄露只删那一个。</p>
+      </div>
+    </div>
+
+    <!-- API 用量 -->
+    <div class="page" id="p-usage">
+      <div class="cards">
+        <div class="card"><div class="lbl">今日消费</div><div class="val c" id="uToday">¥0</div></div>
+        <div class="card"><div class="lbl">最近 1 分钟 RPM</div><div class="val" id="uRpm">0</div></div>
+        <div class="card"><div class="lbl">最近 1 分钟 TPM</div><div class="val" id="uTpm">0</div></div>
+        <div class="card"><div class="lbl">缓存命中 tokens（累计）</div><div class="val" id="uCache">0</div></div>
+      </div>
+      <div class="panel"><h3>每日消费（按 Key 分段）
+          <select id="usageDays" onchange="loadDaily()" style="background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:5px 10px">
+            <option value="7">近 7 天</option><option value="14">近 14 天</option><option value="30">近 30 天</option>
+          </select></h3>
+        <div class="legend" id="uLegend"></div>
+        <div class="chart" id="uChart"></div>
+      </div>
+    </div>
+
+    <!-- 用量日志 -->
+    <div class="page" id="p-logs">
+      <div class="panel"><h3>用量日志 <span class="sub">点任意一行展开成本明细</span></h3>
+        <div class="tabs" id="logTabs">
+          <div class="tab active" data-t="all" onclick="setLogType('all')">全部</div>
+          <div class="tab" data-t="consume" onclick="setLogType('consume')">消费</div>
+          <div class="tab" data-t="error" onclick="setLogType('error')">错误</div>
+          <div class="tab" data-t="topup" onclick="setLogType('topup')">充值</div>
+          <div class="tab" data-t="redeem" onclick="setLogType('redeem')">兑换</div>
+        </div>
+        <table><thead><tr><th>时间</th><th>类型</th><th>模型</th><th>Key</th><th>tokens 入/缓存/出</th><th>实扣</th><th></th></tr></thead>
+        <tbody id="logBody"></tbody></table>
+      </div>
+    </div>
+
+    <!-- 充值 / 账单 -->
+    <div class="page" id="p-billing">
+      <div class="cards">
+        <div class="card"><div class="lbl">钱包余额</div><div class="val c" id="b-bal">¥0</div></div>
+        <div class="card" style="grid-column:span 3"><div class="lbl">当前生效的卡 / 券</div><div id="b-plans" style="margin-top:8px"></div></div>
+      </div>
+      <div class="panel"><h3>我的卡 / 券 <span class="sub">体验券 → 月卡 → 7天卡 → 钱包（顺序可在下方切换）</span></h3>
+        <div class="plan-grid" id="planCards"></div>
+      </div>
+      <div class="panel" id="topupPanel"><h3>充值（模拟支付，不扣真钱）</h3>
+        <div class="prod-grid" id="prodGrid"></div>
+        <div class="row2" style="margin-top:16px;max-width:560px">
+          <div class="field" style="margin:0"><label>支付方式（模拟）</label><select id="payMethod"></select></div>
+          <div class="field" style="margin:0"><label>扣费顺序</label>
+            <select id="deductOrder" onchange="saveDeductOrder()">
+              <option value="benefits_first">权益优先（券 → 月卡 → 7天卡 → 钱包）</option>
+              <option value="wallet_first">钱包优先（钱包 → 券 → 月卡 → 7天卡）</option>
+            </select></div>
+        </div>
+        <p class="dim" style="margin:12px 0 0">月卡每天 0 点（北京时间）重置当日额度、不结转；7天卡整池有效期内不限日额度；体验券仅标准分组可用且最先扣。</p>
+      </div>
+      <div class="panel" id="redeemPanel"><h3>兑换码 <span class="sub">兑换后即时到账：钱包 / 体验券 / 7天卡 / 月卡</span></h3>
+        <div style="display:flex;gap:10px;max-width:520px">
+          <input id="redeemCode" placeholder="GW-XXXX-XXXX" style="flex:1;padding:9px 12px;background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--ink);font-family:Consolas,monospace;text-transform:uppercase">
+          <button class="btn btn-primary" onclick="doRedeem()">兑换</button>
+        </div>
+      </div>
+      <div class="panel"><h3>订单历史 <span class="sub">已支付订单可申请开票</span></h3>
+        <table><thead><tr><th>订单号</th><th>商品</th><th>实付</th><th>到账额度</th><th>支付方式</th><th>时间</th><th>状态</th><th>发票</th></tr></thead>
+        <tbody id="orderBody"></tbody></table>
+      </div>
+      <div class="panel"><h3>发票记录</h3>
+        <table><thead><tr><th>票据号</th><th>抬头</th><th>税号</th><th>金额</th><th>接收邮箱</th><th>开具时间</th><th>操作</th></tr></thead>
+        <tbody id="invoiceBody"></tbody></table>
+      </div>
+    </div>
+
+    <!-- 工单 -->
+    <div class="page" id="p-tickets">
+      <div class="panel"><h3>我的工单 <span class="sub">每步进度邮件通知 · 退款/计费问题选「配额、计费与退款」</span>
+          <button class="btn btn-primary btn-sm" onclick="openTicketModal()">+ 提工单</button></h3>
+        <table><thead><tr><th>工单号</th><th>标题 / 摘要</th><th>分类</th><th>优先级</th><th>状态</th><th>回复</th><th>更新</th><th>操作</th></tr></thead>
+        <tbody id="ticketBody"></tbody></table>
+      </div>
+    </div>
+
+    <!-- 子账户 -->
+    <div class="page" id="p-sub">
+      <div class="panel" id="subSelfBlock" style="display:none"><h3>你是团队子账户</h3>
+        <p class="sub" style="margin:0">子账户由主账号统一付费，可创建自己的 API Key、查看自己的用量与工单；不能充值 / 买套餐 / 兑换 / 签到 / 参与推广。成员管理请让主账号操作。</p></div>
+      <div id="subOwnerBlock">
+        <div class="panel"><h3>子账户总开关 <span class="sub">关闭后：邀请链接失效、新成员无法加入、已加入成员的 Key 暂停可用</span>
+            <button class="btn btn-sm" id="subToggleBtn" onclick="toggleSub()">—</button></h3>
+          <p class="dim" style="margin:0">主账号统一付费：成员调用 API 的费用从主账号的「体验券 → 月卡 → 7天卡 → 钱包」按当前扣费顺序扣除；成员可在主账号下新建 / 停用 / 删除。</p>
+        </div>
+        <div class="panel"><h3>成员 <span class="sub">每位成员独立登录、独立 Key、独立用量；可设消费封顶</span></h3>
+          <table><thead><tr><th>邮箱</th><th>状态</th><th>已用 / 封顶</th><th>生效 Key</th><th>加入时间</th><th>操作</th></tr></thead>
+            <tbody id="subMemberBody"></tbody></table>
+          <div class="row2" style="margin-top:16px;max-width:760px">
+            <div class="field" style="margin:0"><label>直接新建成员 · 邮箱</label><input id="subEmail" placeholder="member@example.com"></div>
+            <div class="field" style="margin:0"><label>初始密码（至少 6 位）</label><input id="subPw" type="password" placeholder="成员登录密码"></div>
+            <div class="field" style="margin:0"><label>消费封顶（元，留空 = 不限）</label><input id="subCap" type="number" min="0" step="0.01" placeholder="不限"></div>
+            <div class="field" style="margin:0;display:flex;align-items:flex-end"><button class="btn btn-primary" onclick="doCreateMember()">新建成员</button></div>
+          </div>
+        </div>
+        <div class="panel"><h3>邀请链接 <span class="sub">限人数 / 有效期 / 可撤销；注册即成为子账户</span></h3>
+          <div class="row2" style="max-width:760px">
+            <div class="field" style="margin:0"><label>邀请名称</label><input id="invName" placeholder="例如：设计组 / 外包团队"></div>
+            <div class="field" style="margin:0"><label>最多可用次数</label><input id="invMax" type="number" min="1" value="1"></div>
+            <div class="field" style="margin:0"><label>有效天数（留空 = 长期）</label><input id="invDays" type="number" min="1" placeholder="不限"></div>
+            <div class="field" style="margin:0;display:flex;align-items:flex-end"><button class="btn btn-primary" onclick="doCreateInvite()">生成邀请链接</button></div>
+          </div>
+          <table style="margin-top:16px"><thead><tr><th>名称</th><th>链接</th><th>已用 / 上限</th><th>到期</th><th>状态</th><th>操作</th></tr></thead>
+            <tbody id="subInviteBody"></tbody></table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 推广分佣 -->
+    <div class="page" id="p-referral">
+      <div class="panel" id="refJoinBlock" style="display:none"><h3>成为渠道伙伴</h3>
+        <p class="sub" style="margin:0 0 14px">把专属推广链接发给朋友：对方注册即锁定归因，首次及后续每一笔充值 / 买套餐，你都能拿佣金。佣金按「有效付费用户数」（至少买过 1 笔付费订单的被推荐人）自动升级档位：</p>
+        <table style="max-width:640px"><thead><tr><th>等级</th><th>名称</th><th>有效付费用户</th><th>佣金比例</th></tr></thead>
+          <tbody id="refLevelTable"></tbody></table>
+        <button class="btn btn-primary" style="margin-top:16px" onclick="doJoinPartner()">成为渠道伙伴</button>
+      </div>
+      <div id="refDash" style="display:none">
+        <div class="cards">
+          <div class="card"><div class="lbl">当前等级 / 佣金比例</div><div class="val" id="refLevel">—</div></div>
+          <div class="card"><div class="lbl">有效付费用户</div><div class="val c" id="refPaid">0</div></div>
+          <div class="card"><div class="lbl">累计佣金</div><div class="val g" id="refTotal">¥0</div></div>
+          <div class="card"><div class="lbl">可提现余额</div><div class="val c" id="refBal">¥0</div></div>
+        </div>
+        <div class="panel"><h3>我的推广链接 <span class="sub" id="refCodeTip"></span></h3>
+          <div style="display:flex;gap:10px;max-width:760px">
+            <input id="refLink" readonly style="flex:1;padding:9px 12px;background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--cyan);font-family:Consolas,monospace;font-size:12.5px">
+            <button class="btn btn-ghost" onclick="copyText(document.getElementById('refLink').value)">复制链接</button>
+          </div>
+          <p class="dim" style="margin:10px 0 0" id="refNextTip"></p>
+        </div>
+        <div class="panel"><h3>佣金转余额 / 提现 <span class="sub">转余额即时到账钱包；提现生成待处理申请</span></h3>
+          <div class="row2" style="max-width:760px">
+            <div class="field" style="margin:0"><label>金额（元）</label><input id="refAmt" type="number" min="0.01" step="0.01" placeholder="例如 10"></div>
+            <div class="field" style="margin:0"><label>收款账户（提现必填）</label><input id="refAcct" placeholder="支付宝 / 微信 / 银行卡"></div>
+          </div>
+          <div style="display:flex;gap:10px;margin-top:14px">
+            <button class="btn btn-primary" onclick="doTransfer()">转为钱包余额</button>
+            <button class="btn btn-ghost" onclick="doWithdraw()">申请提现</button>
+          </div>
+        </div>
+        <div class="panel"><h3>被推荐用户 <span class="sub">已付费 = 有效付费用户</span></h3>
+          <table><thead><tr><th>用户</th><th>注册时间</th><th>累计付费</th><th>是否有效付费</th></tr></thead>
+            <tbody id="refRefsBody"></tbody></table>
+        </div>
+        <div class="panel"><h3>转余额 / 提现记录</h3>
+          <table><thead><tr><th>时间</th><th>类型</th><th>金额</th><th>账户 / 说明</th><th>状态</th></tr></thead>
+            <tbody id="refPayoutsBody"></tbody></table>
+        </div>
+      </div>
+    </div>
+
+    <!-- 模型与接入 -->
+    <div class="page" id="p-models">
+      <div class="panel"><h3>模型价目 <span class="sub">划线为官方标价 · 高亮为本站价（元 / 百万 token）</span></h3>
+        <table><thead><tr><th>分组</th><th>模型</th><th>厂商</th><th>官方标价 入 / 出</th><th>本站价 入 / 出</th><th>折扣</th></tr></thead>
+        <tbody id="ovModels"></tbody></table>
+      </div>
+      <div class="panel"><h3>快速开始 <span class="sub">换 Base URL 即可调用</span></h3>
+        <p class="sub" style="margin:0 0 10px">Base URL：<span class="mono" id="baseUrl">—</span></p>
+        <div class="code" id="curlSample"></div>
+        <p class="dim" style="margin:10px 0 0">⚠️ 本地原型：返回模拟文本，不连真实模型；充值/支付均为模拟，不扣真钱。</p>
+      </div>
+    </div>
+
+    <!-- 账户 -->
+    <div class="page" id="p-account">
+      <div class="panel"><h3>账户信息</h3>
+        <div class="row2" style="max-width:640px">
+          <div class="field"><label>登录邮箱</label><input id="acctEmailInput" readonly></div>
+          <div class="field"><label>账户 ID</label><input id="acctIdInput" readonly></div>
+          <div class="field"><label>钱包余额</label><input id="acctBalInput" readonly></div>
+          <div class="field"><label>扣费顺序</label><input id="acctDeductInput" readonly></div>
+        </div>
+      </div>
+      <div class="panel"><h3>修改密码</h3>
+        <div class="row2" style="max-width:640px">
+          <div class="field"><label>原密码</label><input type="password" id="pwOld" autocomplete="current-password"></div>
+          <div class="field"><label>新密码（至少 6 位）</label><input type="password" id="pwNew" autocomplete="new-password"></div>
+        </div>
+        <div class="field" style="max-width:314px"><label>确认新密码</label><input type="password" id="pwNew2" autocomplete="new-password"></div>
+        <button class="btn btn-primary" onclick="changePassword()">保存新密码</button>
+      </div>
+      <div class="panel"><h3>开发者工具</h3>
+        <button class="btn btn-ghost btn-sm" onclick="resetAll()">重置我的数据</button>
+        <p class="dim" style="margin:10px 0 0">只清空当前账号的 Key、用量、订单、发票、工单、卡券，余额恢复到体验金状态，不影响其他用户。</p>
+      </div>
+    </div>
+    </main>
+  </div>
+</div>
+
+<!-- Key 弹窗 -->
+<div class="modal" id="keyModal"><div class="modal-box">
+  <h3 id="keyModalTitle">创建 API Key</h3>
+  <div class="field"><label>Key 名称</label><input id="kName" placeholder="例如：laptop-codex / 生产环境"></div>
+  <div class="row2">
+    <div class="field"><label>分组（决定可调模型 + 折扣）</label><select id="kGroup" onchange="renderModelScope(this.value, [])"></select></div>
+    <div class="field"><label>消费封顶（元，留空 = 不限）</label><input id="kQuota" type="number" min="0" step="0.01" placeholder="不限"></div>
+    <div class="field"><label>过期时间（留空 = 永不过期）</label><input id="kExpires" type="datetime-local"></div>
+    <div class="field"><label>IP 白名单（每行一个 IP 或 CIDR）</label><textarea id="kIp" placeholder="留空 = 不限制"></textarea></div>
+  </div>
+  <div class="field"><label>允许的模型（不勾 = 分组内全部）</label><div id="kModels"></div></div>
+  <div id="keyResult" style="display:none">
+    <p class="ok" style="margin:0">✓ 创建成功，完整 Key 仅显示这一次，请立即复制保存：</p>
+    <div class="key-show" id="keyRaw"></div>
+    <button class="btn btn-ghost btn-sm" onclick="copyText(document.getElementById('keyRaw').textContent)">复制 Key</button>
+  </div>
+  <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:20px">
+    <button class="btn btn-ghost" onclick="closeModal('keyModal')">关闭</button>
+    <button class="btn btn-primary" id="keySaveBtn" onclick="saveKey()">创建</button>
+  </div>
+</div></div>
+
+<!-- 开票弹窗 -->
+<div class="modal" id="invoiceModal"><div class="modal-box">
+  <h3>申请开票（原型：提交即开具）</h3>
+  <p class="sub" style="margin:0 0 8px">订单 <span class="mono" id="invOrderId"></span> · 金额 <b id="invAmount">¥0</b></p>
+  <div class="field"><label>发票抬头 *</label><input id="invTitle" placeholder="个人姓名 / 公司名称"></div>
+  <div class="field"><label>税号（企业抬头填写）</label><input id="invTaxNo" placeholder="统一社会信用代码"></div>
+  <div class="field"><label>接收邮箱</label><input id="invEmail" placeholder="可选"></div>
+  <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:20px">
+    <button class="btn btn-ghost" onclick="closeModal('invoiceModal')">取消</button>
+    <button class="btn btn-primary" onclick="submitInvoice()">提交开票</button>
+  </div>
+</div></div>
+
+<!-- 工单弹窗 -->
+<div class="modal" id="ticketModal"><div class="modal-box">
+  <h3>提交工单</h3>
+  <div class="row2">
+    <div class="field"><label>分类</label><select id="ticketCat"></select></div>
+    <div class="field"><label>优先级</label><select id="ticketPri"></select></div>
+  </div>
+  <div class="field"><label>标题</label><input id="ticketTitle" placeholder="简要描述你的问题"></div>
+  <div class="field"><label>详细描述</label><textarea id="ticketContent" placeholder="订单号 / Request ID / 复现步骤；退款、配额、计费问题请选「配额、计费与退款」"></textarea></div>
+  <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:20px">
+    <button class="btn btn-ghost" onclick="closeModal('ticketModal')">取消</button>
+    <button class="btn btn-primary" onclick="doTicket()">提交</button>
+  </div>
+</div></div>
+
+<!-- 工单详情弹窗 -->
+<div class="modal" id="ticketViewModal"><div class="modal-box" style="width:640px">
+  <h3 id="tvTitle">工单详情</h3>
+  <p class="dim" id="tvMeta" style="margin:-8px 0 12px"></p>
+  <div id="tvThread" style="max-height:320px;overflow:auto;display:flex;flex-direction:column;gap:10px;margin-bottom:14px"></div>
+  <div id="tvReplyBox">
+    <div class="field"><label>补充 / 回复</label><textarea id="tvReply" placeholder="继续补充信息…"></textarea></div>
+    <div style="display:flex;gap:10px;justify-content:space-between;margin-top:14px;flex-wrap:wrap">
+      <button class="btn btn-ghost" onclick="closeModal('ticketViewModal')">关闭</button>
+      <div style="display:flex;gap:10px">
+        <button class="btn btn-ghost" id="tvCloseBtn" onclick="doCloseTicket()">一键结案</button>
+        <button class="btn btn-primary" onclick="doReplyTicket()">发送回复</button>
+      </div>
+    </div>
+  </div>
+</div></div>
+
+<div class="toast" id="toast"></div>
+
+<script src="/app.js"></script>
+<script>
+// ---- 登录态守卫
+if(!GW.token()){location.href='/login';}
+const TITLES={overview:'数据看板',keys:'API Key',usage:'API 用量',logs:'使用日志',billing:'钱包总览',sub:'子账户',referral:'渠道推广',tickets:'消息与支持',models:'模型与接入',account:'账户设置'};
+const KIND_NAMES={monthly:'月卡',weekly:'7天卡',voucher:'体验券'};
+let OV={},KEYS=[],DAILY={days:[],keys:[]},LOGS=[],ORDERS=[],INVOICES=[],TICKETS=[],TICKET_CATS=[],TICKET_PRIS=[],TICKET_CUR=null;
+let SUB={sub_enabled:false,invites:[],members:[]},REF={partner:false,stats:null,payouts:[]},CHECKIN={checked_today:false,streak:0};
+let LOG_TYPE='all',KEY_EDIT_ID=null,INV_ORDER=null;
+
+// ---- 格式化工具
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+function num(n){return Number(n||0);}
+function fm(n){
+  n=num(n); if(n===0) return '¥0.00';
+  const a=Math.abs(n);
+  if(a<0.0001) return '¥'+n.toFixed(8);
+  if(a<0.01) return '¥'+n.toFixed(6);
+  if(a<1) return '¥'+n.toFixed(4);
+  return '¥'+n.toFixed(2);
+}
+function fm8(n){
+  n=num(n);
+  let s=n.toFixed(8).replace(/0+$/,''); if(s.endsWith('.')) s=s.slice(0,-1);
+  return '¥'+s;
+}
+function unit(n){
+  n=num(n); let s=n.toFixed(4).replace(/0+$/,''); if(s.endsWith('.')) s=s.slice(0,-1);
+  return '¥'+s;
+}
+function fmtTok(n){
+  n=num(n);
+  if(n>=1e6) return (n/1e6).toFixed(2)+'M';
+  if(n>=1e3) return (n/1e3).toFixed(1)+'k';
+  return String(Math.round(n));
+}
+function dt(ts){
+  if(!ts) return '—';
+  const d=new Date(ts*1000), p=x=>String(x).padStart(2,'0');
+  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());
+}
+function toLocalInput(ts){
+  const d=new Date(ts*1000), p=x=>String(x).padStart(2,'0');
+  return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes());
+}
+function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('show');
+  clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove('show'),2800);}
+function openModal(id){document.getElementById(id).classList.add('show');}
+function closeModal(id){document.getElementById(id).classList.remove('show');}
+function copyText(s){
+  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(s).then(()=>toast('已复制')).catch(()=>toast('复制失败，请手动复制'));}
+  else{const t=document.createElement('textarea');t.value=s;document.body.appendChild(t);t.select();
+    try{document.execCommand('copy');toast('已复制');}catch(e){toast('复制失败');}document.body.removeChild(t);}
+}
+function errMsg(r){return (r&&r.error&&(r.error.message||r.error))||'操作失败';}
+
+// ---- 用户区
+function renderUser(){
+  const u=GW.currentUser()||{};
+  const email=u.email||'—';
+  document.getElementById('acctEmail').textContent=email;
+  document.getElementById('topEmail').textContent=email;
+  document.getElementById('avatar').textContent=(email[0]||'U').toUpperCase();
+  document.getElementById('acctEmailInput').value=email;
+  document.getElementById('acctIdInput').value=u.id||'';
+}
+async function refreshMe(){
+  try{const d=await GW.api('/api/auth/me'); if(d.user) localStorage.setItem('gw_user',JSON.stringify(d.user));}catch(e){}
+}
+async function logout(){
+  try{await GW.api('/api/auth/logout',{method:'POST',body:'{}'});}catch(e){}
+  localStorage.removeItem('gw_token');localStorage.removeItem('gw_user');
+  location.href='/login';
+}
+
+function go(p){
+  document.querySelectorAll('.page').forEach(x=>x.classList.remove('show'));
+  document.getElementById('p-'+p).classList.add('show');
+  document.querySelectorAll('#menu a').forEach(a=>a.classList.toggle('active',a.dataset.p===p));
+  document.getElementById('pageTitle').textContent=TITLES[p];
+  loadAll();
+}
+document.querySelectorAll('#menu a').forEach(a=>a.onclick=()=>go(a.dataset.p));
+
+// ---- 总览
+function planCard(p){
+  const pct=p.total_credit?Math.max(0,Math.min(100,p.remaining/p.total_credit*100)):0;
+  let extra='';
+  if(p.kind==='monthly') extra=`今日可用 ${fm(p.available)} · 每日额度 ${fm(p.daily_allowance)}（今日已用 ${fm(p.daily_used)}）`;
+  else if(p.kind==='voucher') extra='仅标准分组可用 · 最先扣除';
+  else extra='有效期内整池可用，不限日额度';
+  return `<div class="plan"><div class="plan-h"><span class="badge">${KIND_NAMES[p.kind]||p.kind}</span><b>${esc(p.name)}</b></div>
+    <div class="plan-amt">${fm(p.remaining)} <span class="dim">/ ${fm(p.total_credit)}</span></div>
+    <div class="bar"><i style="width:${pct}%"></i></div>
+    <div class="dim">${extra}</div><div class="dim">到期：${dt(p.valid_until)}</div></div>`;
+}
+function goLogsError(){
+  LOG_TYPE='error';
+  document.querySelectorAll('#logTabs .tab').forEach(x=>x.classList.toggle('active',x.dataset.t==='error'));
+  go('logs');
+}
+function renderOverview(){
+  const D=OV.dash||{};
+  document.getElementById('balTop').textContent=fm(OV.balance);
+  // 子账户提示条
+  const sb=document.getElementById('subBanner');
+  if(OV.is_sub){
+    const s=OV.sub||{};
+    sb.style.display='';
+    sb.innerHTML=`<h3 style="margin:0 0 6px">👥 团队子账户 <span class="sub">由主账号统一付费</span></h3>
+      <p class="sub" style="margin:0">主账号：<b>${esc(s.parent_email||'—')}</b> · 我的已用消费：<b class="mono">${fm(s.spent)}</b>${s.spend_cap!=null?` / 消费封顶 <b class="mono">${fm(s.spend_cap)}</b>`:' · 消费封顶：不限'} · 不能充值 / 买套餐 / 兑换 / 签到 / 参与推广</p>`;
+  }else{ sb.style.display='none'; }
+  // 顶部提示条
+  document.getElementById('tipText').innerHTML=(D.err_7d||0)>0
+    ? `近 7 天有 <b class="bad">${D.err_7d}</b> 次失败调用（限流 / 余额不足 / Key 限制等），点右侧查看失败原因。`
+    : '近 7 天没有失败调用；如遇首字慢或断流，可到使用日志核对耗时与错误记录。';
+  // 问候卡
+  document.getElementById('heroTitle').textContent=`已陪伴你使用 AI 处理工作 ${D.days_with_us||1} 天。`;
+  document.getElementById('hero7').textContent=`近 7 天调用 ${D.req_7d||0} 次`;
+  document.getElementById('heroActive').textContent=`近 7 天活跃 ${D.active_7d||0} 天 · 连续活跃 ${D.streak||0} 天`;
+  document.getElementById('heroRank').textContent=D.percentile!=null?`近 7 天同活跃度前 ${D.percentile}%`:'近 7 天同活跃度 —（暂无调用）';
+  const act=D.activity||[], mx=Math.max(1,...act.map(x=>x.calls));
+  document.getElementById('heroSpark').innerHTML=act.map(x=>`<i class="${x.calls>0?'on':''}" title="${x.date} · ${x.calls} 次" style="height:${Math.max(8,Math.round(x.calls/mx*100))}%"></i>`).join('');
+  // 四张 KPI
+  document.getElementById('k-req').textContent=num(D.req_total!=null?D.req_total:OV.ok_calls).toLocaleString();
+  document.getElementById('k-tok').textContent=fmtTok(D.tok_total||0);
+  document.getElementById('k-save').textContent=fm(D.savings_7d||0);
+  document.getElementById('k-bal').textContent=fm(OV.balance);
+  // 使用类型
+  const pp=D.persona||{};
+  document.getElementById('d-persona').textContent=pp.title||'—';
+  document.getElementById('d-persona-desc').textContent=pp.desc||'';
+  document.getElementById('d-rank2').textContent=D.percentile!=null?`🏅 近 7 天同活跃度前 ${D.percentile}%`:'🏅 近 7 天活跃度统计中';
+  document.getElementById('d-miles').innerHTML=(D.milestones||[]).map(m=>`<div class="mile ${m.done?'done':''}"><div class="md">${m.days} 天</div><div class="ml">${m.done?'已达成 ✓':'待达成'}</div></div>`).join('');
+  // 模型与接口
+  document.getElementById('d-minis').innerHTML=`
+    <div class="mini"><div class="ml">成功率</div><div class="mv">${D.success_rate==null?'—':(D.success_rate*100).toFixed(1)+'%'}</div></div>
+    <div class="mini"><div class="ml">启用模型</div><div class="mv">${D.models_count||0} 个</div></div>
+    <div class="mini"><div class="ml">生效 Key</div><div class="mv">${OV.active_keys||0} 枚</div></div>`;
+  const top=D.model_top||[];
+  document.getElementById('d-mbars').innerHTML=top.length?top.map(m=>{
+    const pct=Math.round((m.share||0)*100);
+    return `<div class="mrow"><div class="mrow-t"><span class="mono">${esc(m.id)}</span><b>${num(m.calls).toLocaleString()} 次</b></div><div class="mbar"><i style="width:${Math.max(2,pct)}%"></i></div></div>`;
+  }).join(''):'<div class="empty" style="padding:12px">还没有调用记录</div>';
+  document.getElementById('d-mfoot').textContent=`共 ${D.models_count||0} 个模型 · ${D.groups_count||0} 个分组 · 接口 /v1/chat/completions`;
+  // 成本与节省
+  document.getElementById('d-save7').textContent=fm(D.savings_7d||0);
+  document.getElementById('d-costrows').innerHTML=`
+    <div class="crow"><span>实际支付</span><b class="mono">${fm(D.cost_7d||0)}</b></div>
+    <div class="crow"><span>官网价成本</span><b class="mono">${fm(D.list_7d||0)}</b></div>
+    <div class="crow"><span>缓存价值</span><b class="mono">${fm(D.cache_value_7d||0)}</b></div>`;
+  // 每日签到
+  const cb=document.getElementById('checkinBox');
+  if(OV.is_sub){ cb.innerHTML=''; }
+  else if(CHECKIN.checked_today){
+    cb.innerHTML=`<span class="tag t-ok">今日已签到</span><span class="sub">连续 ${CHECKIN.streak||0} 天</span>`;
+  }else{
+    cb.innerHTML=`<span class="sub">已连续 ${CHECKIN.streak||0} 天 · 连签满 7 天加奖 ¥0.50</span>
+      <button class="btn btn-primary btn-sm" onclick="doCheckin()">每日签到 +¥0.10</button>`;
+  }
+  // 我的卡 / 券（钱包总览页）
+  const plans=OV.plans||[];
+  const pc=document.getElementById('planCards');
+  if(pc) pc.innerHTML=plans.length?plans.map(planCard).join(''):'<div class="empty" style="grid-column:1/-1">暂无生效的卡 / 券</div>';
+  // 模型价目 / 快速开始（模型与接入页）
+  const ms=OV.models||[];
+  document.getElementById('ovModels').innerHTML=ms.map(m=>`<tr>
+    <td><span class="badge">${esc(m.group_name)}</span></td>
+    <td><b>${esc(m.name)}</b> <span class="dim mono">${esc(m.id)}</span></td>
+    <td class="sub">${esc(m.vendor)}</td>
+    <td class="mono sub" style="text-decoration:line-through">${m.list_in} / ${m.list_out}</td>
+    <td class="mono"><b>${m.price_in} / ${m.price_out}</b></td>
+    <td><span class="tag t-info">×${Math.round((m.pct||0)*100)}%</span></td></tr>`).join('');
+  const base=location.origin+'/v1';
+  document.getElementById('baseUrl').textContent=base;
+  const mid=ms.length?ms[0].id:'deepseek-chat';
+  document.getElementById('curlSample').textContent=
+    `curl ${base}/chat/completions \\\n  -H "Authorization: Bearer sk-gw-你的Key" \\\n  -H "Content-Type: application/json" \\\n  -d '{"model":"${mid}","messages":[{"role":"user","content":"你好"}]}'`;
+}
+
+// ---- API Key
+function renderKeys(){
+  document.getElementById('keyBody').innerHTML=KEYS.length?KEYS.map(k=>{
+    const st=k.status==='active'?'t-ok':(k.status==='disabled'?'t-warn':'t-bad');
+    const quota=k.quota==null?'不限':fm(k.quota);
+    return `<tr>
+      <td><b>${esc(k.name)}</b></td>
+      <td class="mono">sk-••••••••${esc(k.tail)}</td>
+      <td>${esc(k.group_name||k.group_id)} <span class="dim">×${Math.round((k.pct||0)*100)}%</span></td>
+      <td class="mono">${fm(k.spent)} / ${quota}</td>
+      <td class="dim">${k.expires?dt(k.expires):'永不过期'}</td>
+      <td><span class="tag ${st}">${esc(k.status_text)}</span></td>
+      <td class="ops">${k.revoked?'—':`
+        <button class="btn btn-ghost btn-sm" onclick="openKeyModal('${k.id}')">编辑</button>
+        ${k.status==='active'?`<button class="btn btn-ghost btn-sm" onclick="toggleKey('${k.id}',0)">停用</button>`:''}
+        ${k.status==='disabled'?`<button class="btn btn-ghost btn-sm" onclick="toggleKey('${k.id}',1)">启用</button>`:''}
+        <button class="btn btn-danger btn-sm" onclick="revokeKey('${k.id}')">吊销</button>`}</td></tr>`;}).join('')
+    :'<tr><td colspan="7" class="empty">还没有 Key，点右上角创建</td></tr>';
+}
+function renderModelScope(gid,selected){
+  selected=selected||[];
+  const ms=(OV.models||[]).filter(m=>m.group_id===gid);
+  document.getElementById('kModels').innerHTML=ms.length
+    ?ms.map(m=>`<label class="chk"><input type="checkbox" value="${m.id}" ${selected.includes(m.id)?'checked':''}> ${esc(m.name)}</label>`).join('')
+    :'<span class="dim">该分组暂无模型</span>';
+}
+function openKeyModal(id){
+  KEY_EDIT_ID=id||null;
+  const k=id?KEYS.find(x=>x.id===id):null;
+  document.getElementById('keyModalTitle').textContent=id?'编辑 API Key':'创建 API Key';
+  document.getElementById('kName').value=k?k.name:'';
+  document.getElementById('kGroup').innerHTML=(OV.groups||[]).map(g=>`<option value="${g.id}">${esc(g.name)}（标价 ${Math.round(g.pct*100)}%）</option>`).join('');
+  document.getElementById('kGroup').value=k?k.group_id:((OV.groups||[])[0]&&OV.groups[0].id||'standard');
+  document.getElementById('kQuota').value=(k&&k.quota!=null)?k.quota:'';
+  document.getElementById('kExpires').value=(k&&k.expires)?toLocalInput(k.expires):'';
+  document.getElementById('kIp').value=(k&&k.ip_allow)?k.ip_allow:'';
+  renderModelScope(document.getElementById('kGroup').value,k?k.allow_models:[]);
+  document.getElementById('keyResult').style.display='none';
+  const btn=document.getElementById('keySaveBtn'); btn.style.display=''; btn.textContent=id?'保存':'创建';
+  openModal('keyModal');
+}
+async function saveKey(){
+  const checked=[...document.querySelectorAll('#kModels input:checked')].map(x=>x.value);
+  const payload={
+    name:document.getElementById('kName').value,
+    group_id:document.getElementById('kGroup').value,
+    quota:document.getElementById('kQuota').value===''?null:document.getElementById('kQuota').value,
+    expires:document.getElementById('kExpires').value||null,
+    ip_allow:document.getElementById('kIp').value,
+    allow_models:checked
+  };
+  if(KEY_EDIT_ID){
+    payload.id=KEY_EDIT_ID;
+    const r=await GW.api('/api/key/update',{method:'POST',body:JSON.stringify(payload)});
+    if(r.error){toast(errMsg(r));return;}
+    toast('已保存'); closeModal('keyModal'); loadAll();
+  }else{
+    const r=await GW.api('/api/key/create',{method:'POST',body:JSON.stringify(payload)});
+    if(r.error){toast(errMsg(r));return;}
+    document.getElementById('keyRaw').textContent=r.key;
+    document.getElementById('keyResult').style.display='';
+    document.getElementById('keySaveBtn').style.display='none';
+    toast('Key 创建成功'); loadAll();
+  }
+}
+async function toggleKey(id,enabled){
+  await GW.api('/api/key/toggle',{method:'POST',body:JSON.stringify({id,enabled})});
+  toast(enabled?'已启用':'已停用'); loadAll();
+}
+async function revokeKey(id){
+  if(!confirm('确定吊销此 Key？吊销后立即失效且不可恢复。'))return;
+  await GW.api('/api/key/revoke',{method:'POST',body:JSON.stringify({id})});
+  toast('已吊销'); loadAll();
+}
+
+// ---- API 用量
+async function loadDaily(){
+  const days=document.getElementById('usageDays').value||'7';
+  DAILY=await GW.api('/api/usage/daily?days='+days).catch(()=>({days:[],keys:[],rpm:0,tpm:0}));
+  renderDaily();
+}
+function renderDaily(){
+  const days=DAILY.days||[], keys=DAILY.keys||[];
+  document.getElementById('uRpm').textContent=DAILY.rpm||0;
+  document.getElementById('uTpm').textContent=fmtTok(DAILY.tpm||0);
+  document.getElementById('uCache').textContent=fmtTok(OV.cache_tokens||0);
+  document.getElementById('uToday').textContent=days.length?fm(days[days.length-1].total):'¥0';
+  const max=Math.max(0.00000001,...days.map(x=>x.total));
+  const palette=['#4f7cff','#22d3ee','#22c55e','#f5a524','#a78bfa','#ff4d5e','#14b8a6','#e879f9'];
+  const colorOf={}; keys.forEach((k,i)=>{colorOf[k.key_id]=palette[i%palette.length];});
+  document.getElementById('uLegend').innerHTML=keys.length
+    ?keys.map(k=>`<span class="lg"><i style="background:${colorOf[k.key_id]}"></i>${esc(k.key_name)} <span class="dim mono">····${esc(k.tail)}</span></span>`).join('')
+    :'<span class="dim">暂无调用记录</span>';
+  document.getElementById('uChart').innerHTML=days.map(day=>{
+    const segs=day.by_key.map(b=>`<i title="${esc(b.key_name)} ${fm(b.amount)}" style="height:${Math.max(2,b.amount/max*170)}px;background:${colorOf[b.key_id]||'#4f7cff'}"></i>`).join('');
+    return `<div class="col" title="${day.date} 合计 ${fm(day.total)}">
+      <div class="colval">${day.total?fm(day.total):''}</div>
+      <div class="stack">${segs}</div>
+      <div class="collbl">${day.date.slice(5)}</div></div>`;
+  }).join('');
+}
+
+// ---- 用量日志
+function setLogType(t){
+  LOG_TYPE=t;
+  document.querySelectorAll('#logTabs .tab').forEach(x=>x.classList.toggle('active',x.dataset.t===t));
+  loadLogs();
+}
+async function loadLogs(){
+  const d=await GW.api('/api/logs?type='+LOG_TYPE).catch(()=>({logs:[]}));
+  LOGS=d.logs||[];
+  renderLogs();
+}
+function logDetail(x){
+  if(x.type==='error'||!x.ok){
+    return `<div class="dgrid">
+      <div><span class="dim">错误原因</span> <span class="mono bad">${esc(x.err||'未知错误')}</span></div>
+      <div><span class="dim">Request ID</span> <span class="mono">${esc(x.request_id||'—')}</span></div>
+      <div><span class="dim">模型</span> ${esc(x.model||'—')} · <span class="dim">Key</span> ${esc(x.key_name||('····'+(x.key_tail||'')))}</div></div>`;
+  }
+  const bd=(x.breakdown||[]).map(b=>`<tr><td>${esc(b.item)}</td><td class="mono">${num(b.tokens).toLocaleString()}</td>
+    <td class="mono">${unit(b.unit)}</td><td class="mono">${fm8(b.amount)}</td></tr>`).join('');
+  const layers=(x.layers||[]).map(l=>`<span class="tag t-info" style="margin-right:6px">${esc(l.name)} ${fm8(l.amount)}</span>`).join('')||'—';
+  const pct=Math.round(num(x.discount)*100);
+  const g=((OV.groups||[]).find(g=>g.id===x.group_id)||{}).name||x.group_id||'—';
+  return `<div class="dgrid">
+      <div><span class="dim">Request ID</span> <span class="mono">${esc(x.request_id||'—')}</span> <a class="lnk" onclick="copyText('${esc(x.request_id||'')}')">复制</a></div>
+      <div><span class="dim">分组</span> ${esc(g)} · <span class="dim">折扣</span> ×${pct}%</div>
+      <div><span class="dim">客户端</span> ${esc(x.client||'api')} · <span class="dim">耗时</span> ${x.dur_ms||0} ms · ${x.stream?'流式':'非流式'}</div>
+      <div><span class="dim">请求路径</span> <span class="mono">/v1/chat/completions</span></div>
+    </div>
+    <table class="mini"><thead><tr><th>项目</th><th>用量 (tokens)</th><th>单价 (元 / 百万)</th><th>金额</th></tr></thead><tbody>
+      ${bd}
+      <tr class="sum"><td colspan="3">标价合计</td><td class="mono">${fm8(x.list_cost)}</td></tr>
+      <tr class="sum"><td colspan="3">分组折扣 × ${pct}% → 实扣</td><td class="mono ok">${fm8(x.charged)}</td></tr>
+    </tbody></table>
+    <div style="margin-top:10px"><span class="dim">扣款来源</span> ${layers}</div>`;
+}
+function renderLogs(){
+  document.getElementById('logBody').innerHTML=LOGS.length?LOGS.map((x,i)=>{
+    if(x.type==='redeem'){
+      const kn={wallet:'钱包',voucher:'体验券',weekly:'7天卡',monthly:'月卡'}[x.kind]||x.kind;
+      return `<tr><td>${dt(x.ts)}</td><td><span class="tag t-info">兑换</span></td>
+        <td>${esc(kn)} · <span class="mono dim">${esc(x.code||'')}</span></td><td class="dim">—</td>
+        <td class="dim">—</td><td class="mono ok">+${fm(x.value)}</td><td></td></tr>`;
+    }
+    if(x.type==='topup'){
+      return `<tr><td>${dt(x.ts)}</td><td><span class="tag t-info">充值</span></td>
+        <td>${esc(x.name)}</td><td class="dim">${esc((OV.methods||{})[x.method]||x.method)}</td>
+        <td class="dim">—</td><td class="mono ok">+${fm(x.credit)} <span class="dim">实付 ${fm(x.pay)}</span></td><td></td></tr>`;
+    }
+    const typ=x.type==='error'?'<span class="tag t-bad">错误</span>':'<span class="tag t-ok">消费</span>';
+    const tok=x.ok?`${num(x.in_tok).toLocaleString()} / ${num(x.cache_read).toLocaleString()} / ${num(x.out_tok).toLocaleString()}`:'—';
+    const fee=x.ok?fm(x.charged):'—';
+    return `<tr class="lrow" onclick="toggleLog(${i})"><td>${dt(x.ts)}</td><td>${typ}</td>
+      <td>${esc(x.model||'—')}<div class="dim">${esc(x.key_name||'')} ····${esc(x.key_tail||'')}</div></td>
+      <td class="dim mono">${esc(x.request_id||'').slice(0,12)}</td>
+      <td class="mono">${tok}</td><td class="mono">${fee}</td>
+      <td><span class="lnk">${x.ok?'明细 ▾':'原因 ▾'}</span></td></tr>
+      <tr class="ldetail" id="ld${i}" style="display:none"><td colspan="7">${logDetail(x)}</td></tr>`;
+  }).join('') : '<tr><td colspan="7" class="empty">暂无记录</td></tr>';
+}
+function toggleLog(i){
+  const el=document.getElementById('ld'+i); if(!el)return;
+  el.style.display=(el.style.display==='none')?'':'none';
+}
+
+// ---- 充值 / 账单
+function renderBilling(){
+  document.getElementById('b-bal').textContent=fm(OV.balance);
+  const subMode=!!OV.is_sub;
+  document.getElementById('topupPanel').style.display=subMode?'none':'';
+  document.getElementById('redeemPanel').style.display=subMode?'none':'';
+  const plans=OV.plans||[];
+  document.getElementById('b-plans').innerHTML=plans.length?plans.map(p=>{
+    const avail=p.kind==='monthly'?`今日可用 ${fm(p.available)} · `:'';
+    return `<div style="display:flex;gap:8px;align-items:center;margin:3px 0;flex-wrap:wrap">
+      <span class="badge">${KIND_NAMES[p.kind]||p.kind}</span><b>${esc(p.name)}</b>
+      <span class="mono">${fm(p.remaining)}</span><span class="dim">/ ${fm(p.total_credit)} · ${avail}到期 ${dt(p.valid_until)}</span></div>`;
+  }).join(''):'<span class="dim">当前没有生效的卡 / 券</span>';
+  // 支付方式
+  const sel=document.getElementById('payMethod');
+  const cur=sel.value;
+  sel.innerHTML=Object.keys(OV.methods||{}).map(k=>`<option value="${k}">${esc(OV.methods[k])}</option>`).join('');
+  if(cur) sel.value=cur;
+  // 商品
+  const pr=OV.products||{};
+  const weekly=pr.weekly||{}, mb=pr.monthly_basic||{}, mp=pr.monthly_pro||{};
+  document.getElementById('prodGrid').innerHTML=`
+    <div class="prod"><div class="t">钱包充值（按量）</div>
+      <div class="dim">充多少到多少，永久有效，按量扣费</div>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:4px">
+        <span class="p">¥</span><input id="walletAmt" type="number" min="1" step="1" value="100"
+          style="width:100%;padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--ink);font-size:15px">
+      </div>
+      <button class="btn btn-primary btn-sm" onclick="topup('wallet')">立即充值</button></div>
+    <div class="prod"><div class="t">${esc(weekly.name||'7天卡')}</div>
+      <div class="p">¥${weekly.price||39}</div>
+      <div class="dim">到账 ¥${weekly.credit||60} 额度 · ${weekly.days||7} 天有效</div>
+      <div class="dim">有效期内整池可用，不限日额度</div>
+      <button class="btn btn-primary btn-sm" onclick="topup('weekly')">立即购买</button></div>
+    <div class="prod"><div class="t">月卡（每日额度，0 点重置）</div>
+      <div style="display:flex;justify-content:space-between;align-items:center"><span>${esc(mb.name||'月卡·标准')}</span><b class="p">¥${mb.price||99}</b></div>
+      <div class="dim">到账 ¥${mb.credit||150} · 每日 ¥${mb.daily||5} · ${mb.days||30} 天</div>
+      <button class="btn btn-ghost btn-sm" onclick="topup('monthly_basic')">购买月卡·标准</button>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><span>${esc(mp.name||'月卡·进阶')}</span><b class="p">¥${mp.price||199}</b></div>
+      <div class="dim">到账 ¥${mp.credit||320} · 每日 ¥${mp.daily||12} · ${mp.days||30} 天</div>
+      <button class="btn btn-ghost btn-sm" onclick="topup('monthly_pro')">购买月卡·进阶</button></div>`;
+  document.getElementById('deductOrder').value=OV.deduct_order||'benefits_first';
+  document.getElementById('orderBody').innerHTML=ORDERS.length?ORDERS.map(o=>`<tr>
+    <td class="mono">${esc(o.id)}</td><td>${esc(o.name)}</td>
+    <td class="mono">${fm(o.pay)}</td><td class="mono">${fm(o.credit)}</td>
+    <td class="dim">${esc((OV.methods||{})[o.method]||o.method)}</td>
+    <td class="dim">${dt(o.created)}</td><td><span class="tag t-ok">已支付</span></td>
+    <td>${o.invoiced?'<span class="tag t-info">已开票</span>':`<button class="btn btn-ghost btn-sm" onclick="openInvoiceModal('${esc(o.id)}',${num(o.pay)})">开票</button>`}</td>
+  </tr>`).join(''):'<tr><td colspan="8" class="empty">暂无订单</td></tr>';
+  document.getElementById('invoiceBody').innerHTML=INVOICES.length?INVOICES.map(v=>`<tr>
+    <td class="mono">${esc(v.doc_no)}</td><td>${esc(v.title)}</td><td class="mono dim">${esc(v.tax_no||'—')}</td>
+    <td class="mono">${fm(v.amount)}</td><td class="dim">${esc(v.email||'—')}</td><td class="dim">${dt(v.created)}</td>
+    <td><button class="btn btn-ghost btn-sm" onclick="printInvoice('${esc(v.id)}')">查看 / 打印</button></td></tr>`).join('')
+    :'<tr><td colspan="7" class="empty">暂无发票</td></tr>';
+}
+async function topup(product){
+  const method=document.getElementById('payMethod').value||'alipay';
+  const body={product,method};
+  if(product==='wallet'){
+    body.amount=document.getElementById('walletAmt').value;
+  }
+  const r=await GW.api('/api/topup',{method:'POST',body:JSON.stringify(body)});
+  if(r.error){toast(errMsg(r));return;}
+  toast('支付成功（模拟）· 订单 '+r.order.id); loadAll();
+}
+async function saveDeductOrder(){
+  const od=document.getElementById('deductOrder').value;
+  const r=await GW.api('/api/settings',{method:'POST',body:JSON.stringify({deduct_order:od})});
+  if(r.error){toast(errMsg(r));return;}
+  toast('扣费顺序已保存'); loadAll();
+}
+function openInvoiceModal(oid,amount){
+  INV_ORDER=oid;
+  document.getElementById('invOrderId').textContent=oid;
+  document.getElementById('invAmount').textContent=fm(amount);
+  document.getElementById('invTitle').value=''; document.getElementById('invTaxNo').value=''; document.getElementById('invEmail').value='';
+  openModal('invoiceModal');
+}
+async function submitInvoice(){
+  const title=document.getElementById('invTitle').value.trim();
+  if(!title){toast('请填写发票抬头');return;}
+  const r=await GW.api('/api/invoice',{method:'POST',body:JSON.stringify({
+    order_id:INV_ORDER,title,tax_no:document.getElementById('invTaxNo').value,email:document.getElementById('invEmail').value})});
+  if(r.error){toast(errMsg(r));return;}
+  closeModal('invoiceModal'); toast('发票已开具（演示）'); loadAll();
+}
+function printInvoice(id){
+  const inv=INVOICES.find(x=>x.id===id); if(!inv)return;
+  const w=window.open('','_blank','width=760,height=860');
+  if(!w){toast('浏览器拦截了新窗口');return;}
+  const html='<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>电子发票 '+esc(inv.doc_no)+'</title>'+
+    '<style>body{font-family:"Microsoft YaHei",sans-serif;color:#222;padding:36px;max-width:680px;margin:0 auto}'+
+    'h1{font-size:20px;text-align:center;letter-spacing:2px;margin:0 0 4px}.no{text-align:center;color:#888;font-size:12px;margin-bottom:18px}'+
+    'table{width:100%;border-collapse:collapse;font-size:13px}td,th{border:1px solid #bbb;padding:9px 10px;text-align:left}'+
+    '.k{width:96px;color:#666;background:#f7f7f7}.sum{font-size:16px;font-weight:700}.note{color:#999;font-size:12px;margin-top:14px;line-height:1.7}</style></head><body>'+
+    '<h1>增值税电子普通发票（演示）</h1><div class="no">票据号码：'+esc(inv.doc_no)+' · 开票日期：'+dt(inv.created)+'</div>'+
+    '<table><tr><td class="k">购买方名称</td><td>'+esc(inv.title)+'</td><td class="k">纳税人识别号</td><td>'+esc(inv.tax_no||'—')+'</td></tr>'+
+    '<tr><td class="k">项目名称</td><td>信息技术服务 * 模型调用服务</td><td class="k">金额</td><td class="sum">'+fm(inv.amount)+'</td></tr>'+
+    '<tr><td class="k">关联订单</td><td colspan="3">'+esc((inv.order_ids||[]).join('、'))+'</td></tr>'+
+    '<tr><td class="k">接收邮箱</td><td colspan="3">'+esc(inv.email||'—')+'</td></tr></table>'+
+    '<div class="note">状态：已开具（issued）<br>本票据为原型系统演示用电子票据，非真实税务发票，不具备报销效力。</div></body></html>';
+  w.document.write(html); w.document.close();
+}
+
+// ---- 工单（分类 + 线程 + 邮件通知 + 一键结案）
+function ticketTag(st){
+  const c=st==='已结案'?'t-ok':(st==='处理中'?'t-info':'t-warn');
+  return `<span class="tag ${c}">${esc(st)}</span>`;
+}
+function renderTickets(){
+  document.getElementById('ticketBody').innerHTML=TICKETS.length?TICKETS.map(t=>`<tr>
+    <td class="mono">${esc(t.id)}</td>
+    <td><b>${esc(t.title)}</b><div class="dim">${esc(t.snippet||'')}</div></td>
+    <td class="sub">${esc(t.category||'其他')}</td>
+    <td>${esc(t.priority||'普通')}</td>
+    <td>${ticketTag(t.status)}</td>
+    <td class="dim">${t.msg_count||0} 条</td>
+    <td class="dim">${t.updated?dt(t.updated):esc(t.created||'')}</td>
+    <td><button class="btn btn-ghost btn-sm" onclick="openTicket('${esc(t.id)}')">查看 / 回复</button></td></tr>`).join('')
+    :'<tr><td colspan="8" class="empty">暂无工单</td></tr>';
+}
+function openTicketModal(){
+  document.getElementById('ticketTitle').value='';
+  document.getElementById('ticketContent').value='';
+  document.getElementById('ticketCat').innerHTML=TICKET_CATS.map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
+  document.getElementById('ticketPri').innerHTML=(TICKET_PRIS.length?TICKET_PRIS:['普通','高','紧急']).map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join('');
+  openModal('ticketModal');
+}
+async function doTicket(){
+  const title=document.getElementById('ticketTitle').value.trim();
+  if(!title){toast('请填标题');return;}
+  const r=await GW.api('/api/ticket',{method:'POST',body:JSON.stringify({
+    title,category:document.getElementById('ticketCat').value,
+    priority:document.getElementById('ticketPri').value,
+    content:document.getElementById('ticketContent').value})});
+  if(r.error){toast(errMsg(r));return;}
+  closeModal('ticketModal');
+  toast(r.email_sent?'工单已提交（邮件通知已发）':'工单已提交 · 邮件为演示模式未真发'); loadAll();
+}
+async function openTicket(id){
+  const r=await GW.api('/api/ticket?id='+encodeURIComponent(id));
+  if(r.error){toast(errMsg(r));return;}
+  TICKET_CUR=r.ticket;
+  renderTicketDetail(r.ticket,r.messages||[]);
+  openModal('ticketViewModal');
+}
+function renderTicketDetail(t,msgs){
+  document.getElementById('tvTitle').textContent=t.id+' · '+t.title;
+  document.getElementById('tvMeta').textContent=`分类：${t.category||'其他'} · 优先级：${t.priority||'普通'} · 状态：${t.status} · 创建：${t.created||''}`;
+  document.getElementById('tvThread').innerHTML=msgs.map(m=>{
+    if(m.sender==='system'){
+      return `<div class="msg-b msg-system">${esc(m.body)} · ${dt(m.created)}${m.email_sent?' · 邮件已通知':''}</div>`;
+    }
+    return `<div class="msg-b msg-user">${esc(m.body)}<div class="msg-meta">${t.sender==='support'?'客服':'我'} · ${dt(m.created)} · ${m.email_sent?'邮件已通知':'邮件演示模式（未真发）'}</div></div>`;
+  }).join('')||'<div class="empty">暂无消息</div>';
+  const closed=t.status==='已结案';
+  document.getElementById('tvReplyBox').style.display=closed?'none':'';
+  const tb=document.getElementById('tvThread'); tb.scrollTop=tb.scrollHeight;
+}
+async function doReplyTicket(){
+  if(!TICKET_CUR)return;
+  const content=document.getElementById('tvReply').value.trim();
+  if(!content){toast('请填写回复内容');return;}
+  const r=await GW.api('/api/ticket/reply',{method:'POST',body:JSON.stringify({id:TICKET_CUR.id,content})});
+  if(r.error){toast(errMsg(r));return;}
+  document.getElementById('tvReply').value='';
+  toast(r.email_sent?'已回复（邮件已通知）':'已回复 · 邮件演示模式未真发');
+  await openTicket(TICKET_CUR.id); loadAll();
+}
+async function doCloseTicket(){
+  if(!TICKET_CUR)return;
+  if(!confirm('确定一键结案？结案后不能再回复。'))return;
+  const r=await GW.api('/api/ticket/close',{method:'POST',body:JSON.stringify({id:TICKET_CUR.id})});
+  if(r.error){toast(errMsg(r));return;}
+  closeModal('ticketViewModal'); toast('工单已结案'); loadAll();
+}
+
+// ---- 兑换码 / 每日签到
+async function doRedeem(){
+  const code=document.getElementById('redeemCode').value.trim();
+  if(!code){toast('请输入兑换码');return;}
+  const r=await GW.api('/api/redeem',{method:'POST',body:JSON.stringify({code})});
+  if(r.error){toast(errMsg(r));return;}
+  document.getElementById('redeemCode').value='';
+  toast(r.notice||'兑换成功'); loadAll();
+}
+async function doCheckin(){
+  const r=await GW.api('/api/checkin',{method:'POST',body:'{}'});
+  if(r.error){toast(errMsg(r));return;}
+  toast(`签到成功 +¥${r.amount.toFixed(2)} · 连续 ${r.streak} 天`+(r.streak%7===0?' · 连签加奖已发放':''));
+  await loadCheckin(); loadAll();
+}
+
+// ---- 子账户
+function renderSub(){
+  const self=!!OV.is_sub;
+  document.getElementById('subSelfBlock').style.display=self?'':'none';
+  document.getElementById('subOwnerBlock').style.display=self?'none':'';
+  if(self)return;
+  const on=!!SUB.sub_enabled;
+  const btn=document.getElementById('subToggleBtn');
+  btn.textContent=on?'已开启 · 点击关闭':'已关闭 · 点击开启';
+  btn.className='btn btn-sm '+(on?'btn-ghost':'btn-primary');
+  const mems=SUB.members||[];
+  document.getElementById('subMemberBody').innerHTML=mems.length?mems.map(m=>{
+    const active=m.status==='active';
+    return `<tr>
+      <td><b>${esc(m.email)}</b></td>
+      <td>${active?'<span class="tag t-ok">正常</span>':'<span class="tag t-bad">已停用</span>'}</td>
+      <td class="mono">${fm(m.spent)} / ${m.spend_cap==null?'不限':fm(m.spend_cap)}</td>
+      <td class="dim">${m.keys||0} 个</td>
+      <td class="dim">${esc(m.created||'')}</td>
+      <td class="ops">
+        <input class="inline-in" type="number" min="0" step="0.01" placeholder="封顶" value="${m.spend_cap==null?'':m.spend_cap}" id="cap_${m.id}">
+        <button class="btn btn-ghost btn-sm" onclick="saveCap('${m.id}')">存封顶</button>
+        <button class="btn btn-ghost btn-sm" onclick="setMember('${m.id}','${active?'disabled':'active'}')">${active?'停用':'启用'}</button>
+      </td></tr>`;
+  }).join(''):'<tr><td colspan="6" class="empty">还没有成员：用邀请链接或直接新建</td></tr>';
+  const ivs=SUB.invites||[];
+  document.getElementById('subInviteBody').innerHTML=ivs.length?ivs.map(v=>{
+    const c=v.status==='有效'?'t-ok':(v.status==='有效'?'':'t-warn');
+    return `<tr>
+      <td><b>${esc(v.name)}</b></td>
+      <td class="mono" style="font-size:11.5px;max-width:280px;word-break:break-all">${esc(v.link||'')}</td>
+      <td class="mono">${v.used||0} / ${v.max_uses||0}</td>
+      <td class="dim">${v.expires?dt(v.expires):'长期'}</td>
+      <td><span class="tag ${v.status==='有效'?'t-ok':'t-warn'}">${esc(v.status)}</span></td>
+      <td class="ops">
+        <button class="btn btn-ghost btn-sm" onclick="copyText('${esc(v.link||'')}')">复制</button>
+        ${v.active?`<button class="btn btn-danger btn-sm" onclick="revokeInvite('${v.id}')">撤销</button>`:'—'}
+      </td></tr>`;
+  }).join(''):'<tr><td colspan="6" class="empty">还没有邀请链接</td></tr>';
+}
+async function toggleSub(){
+  const target=!(SUB.sub_enabled);
+  const r=await GW.api('/api/sub/toggle',{method:'POST',body:JSON.stringify({enabled:target})});
+  if(r.error){toast(errMsg(r));return;}
+  toast(target?'子账户功能已开启':'子账户功能已关闭'); loadSub();
+}
+async function doCreateInvite(){
+  const body={name:document.getElementById('invName').value.trim(),
+    max_uses:document.getElementById('invMax').value||1,
+    expires_days:document.getElementById('invDays').value||0};
+  const r=await GW.api('/api/sub/invite/create',{method:'POST',body:JSON.stringify(body)});
+  if(r.error){toast(errMsg(r));return;}
+  document.getElementById('invName').value=''; document.getElementById('invDays').value='';
+  toast('邀请链接已生成'); loadSub();
+}
+async function revokeInvite(id){
+  if(!confirm('撤销后该链接立即失效，确定？'))return;
+  const r=await GW.api('/api/sub/invite/revoke',{method:'POST',body:JSON.stringify({id})});
+  if(r.error){toast(errMsg(r));return;}
+  toast('已撤销'); loadSub();
+}
+async function doCreateMember(){
+  const email=document.getElementById('subEmail').value.trim();
+  const password=document.getElementById('subPw').value;
+  const cap=document.getElementById('subCap').value;
+  if(!email||!password){toast('请填成员邮箱和初始密码');return;}
+  const r=await GW.api('/api/sub/member/create',{method:'POST',body:JSON.stringify({email,password,spend_cap:cap===''?null:cap})});
+  if(r.error){toast(errMsg(r));return;}
+  document.getElementById('subEmail').value=''; document.getElementById('subPw').value=''; document.getElementById('subCap').value='';
+  toast('成员已创建，可把邮箱和密码发给对方登录'); loadSub();
+}
+async function saveCap(id){
+  const v=document.getElementById('cap_'+id).value;
+  const r=await GW.api('/api/sub/member/update',{method:'POST',body:JSON.stringify({id,spend_cap:v===''?null:v})});
+  if(r.error){toast(errMsg(r));return;}
+  toast('消费封顶已保存'); loadSub();
+}
+async function setMember(id,status){
+  const r=await GW.api('/api/sub/member/status',{method:'POST',body:JSON.stringify({id,status})});
+  if(r.error){toast(errMsg(r));return;}
+  toast(status==='disabled'?'已停用该成员':'已重新启用'); loadSub();
+}
+
+// ---- 推广分佣
+function renderReferral(){
+  const isSub=!!OV.is_sub;
+  document.getElementById('refJoinBlock').style.display=(!isSub&&!REF.partner)?'':'none';
+  document.getElementById('refDash').style.display=(!isSub&&REF.partner)?'':'none';
+  if(isSub){document.getElementById('refJoinBlock').style.display='none';return;}
+  if(!REF.partner){
+    const lv=(REF.stats&&REF.stats.levels)||[];
+    document.getElementById('refLevelTable').innerHTML=lv.map(l=>`<tr><td><b>${esc(l.code)}</b></td><td>${esc(l.name)}</td>
+      <td class="mono">${l.min_users?('≥ '+l.min_users+' 人'):'0 人起'}</td><td class="mono"><b>${Math.round(l.rate*100)}%</b></td></tr>`).join('');
+    return;
+  }
+  const st=REF.stats||{}, lv=st.level||{};
+  document.getElementById('refLevel').textContent=`${lv.code||''} ${lv.name||''} · ${Math.round((lv.rate||0)*100)}%`;
+  document.getElementById('refPaid').textContent=st.valid_paid_users||0;
+  document.getElementById('refTotal').textContent=fm(st.total_commission||0);
+  document.getElementById('refBal').textContent=fm(st.commission_balance||0);
+  document.getElementById('refLink').value=REF.link||'';
+  document.getElementById('refCodeTip').textContent='推广码：'+(REF.code||'—')+'（对方注册时锁定归因，后续每笔充值/买套餐都算你的）';
+  document.getElementById('refNextTip').textContent=lv.next_name
+    ? `再发展 ${Math.max(0,(lv.next_min_users||0)-(st.valid_paid_users||0))} 位有效付费用户可升 ${lv.next_name}（佣金 ${Math.round((lv.next_rate||0)*100)}%）；当前 ${Math.round((lv.rate||0)*100)}%`
+    : '已是最高等级（佣金 20%）。有效付费用户 = 至少有一笔已支付订单的被推荐人。';
+  const refs=st.referred||[];
+  document.getElementById('refRefsBody').innerHTML=refs.length?refs.map(r=>`<tr>
+    <td class="mono">${esc(r.email)}</td><td class="dim">${esc(r.created||'')}</td>
+    <td class="mono">${fm(r.paid_amount||0)}</td>
+    <td>${r.valid?'<span class="tag t-ok">有效付费</span>':'<span class="tag t-warn">未付费</span>'}</td></tr>`).join('')
+    :'<tr><td colspan="4" class="empty">还没有被推荐用户，复制推广链接发出去吧</td></tr>';
+  const pos=REF.payouts||[];
+  document.getElementById('refPayoutsBody').innerHTML=pos.length?pos.map(p=>`<tr>
+    <td class="dim">${dt(p.created)}</td>
+    <td>${p.kind==='transfer'?'<span class="tag t-info">转余额</span>':'<span class="tag t-warn">提现</span>'}</td>
+    <td class="mono">${fm(p.amount)}</td><td class="sub">${esc(p.account||'')}</td>
+    <td>${p.status==='done'?'<span class="tag t-ok">已到账</span>':'<span class="tag t-warn">待处理</span>'}</td></tr>`).join('')
+    :'<tr><td colspan="5" class="empty">暂无记录</td></tr>';
+}
+async function doJoinPartner(){
+  const r=await GW.api('/api/referral/join',{method:'POST',body:'{}'});
+  if(r.error){toast(errMsg(r));return;}
+  toast('已开通渠道伙伴，推广码 '+r.code); loadReferral();
+}
+async function doTransfer(){
+  const amt=document.getElementById('refAmt').value;
+  if(!amt){toast('请填金额');return;}
+  const r=await GW.api('/api/referral/transfer',{method:'POST',body:JSON.stringify({amount:amt})});
+  if(r.error){toast(errMsg(r));return;}
+  document.getElementById('refAmt').value='';
+  toast(`已转 ¥${Number(r.amount).toFixed(2)} 到钱包余额`); loadReferral(); loadAll();
+}
+async function doWithdraw(){
+  const amt=document.getElementById('refAmt').value;
+  const account=document.getElementById('refAcct').value.trim();
+  if(!amt){toast('请填提现金额');return;}
+  if(!account){toast('请填收款账户（支付宝 / 微信 / 银行卡）');return;}
+  const r=await GW.api('/api/referral/withdraw',{method:'POST',body:JSON.stringify({amount:amt,account})});
+  if(r.error){toast(errMsg(r));return;}
+  document.getElementById('refAmt').value=''; document.getElementById('refAcct').value='';
+  toast('提现申请已提交（待处理）'); loadReferral();
+}
+async function loadSub(){
+  if(OV.is_sub){renderSub();return;}
+  SUB=await GW.api('/api/sub').catch(()=>({sub_enabled:false,invites:[],members:[]}));
+  renderSub();
+}
+async function loadReferral(){
+  REF=await GW.api('/api/referral').catch(()=>({partner:false,stats:null,payouts:[]}));
+  renderReferral();
+}
+async function loadCheckin(){
+  CHECKIN=await GW.api('/api/checkin').catch(()=>({checked_today:false,streak:0}));
+}
+
+// ---- 账户设置
+function renderAccount(){
+  document.getElementById('acctBalInput').value=fm(OV.balance);
+  const od=OV.deduct_order||'benefits_first';
+  document.getElementById('acctDeductInput').value=(od==='wallet_first'?'钱包优先':'权益优先')
+    +(od==='wallet_first'?'（钱包 → 券 → 月卡 → 7天卡）':'（券 → 月卡 → 7天卡 → 钱包）');
+}
+async function changePassword(){
+  const old=document.getElementById('pwOld').value, nw=document.getElementById('pwNew').value, nw2=document.getElementById('pwNew2').value;
+  if(!old||!nw){toast('请填写原密码和新密码');return;}
+  if(nw!==nw2){toast('两次输入的新密码不一致');return;}
+  const r=await GW.api('/api/password',{method:'POST',body:JSON.stringify({old,new:nw,new2:nw2})});
+  if(r.error){toast(errMsg(r));return;}
+  document.getElementById('pwOld').value='';document.getElementById('pwNew').value='';document.getElementById('pwNew2').value='';
+  toast('密码已修改');
+}
+async function resetAll(){
+  if(!confirm('确定重置我的所有原型数据？'))return;
+  await GW.api('/api/reset',{method:'POST',body:'{}'});
+  toast('已重置'); loadAll();
+}
+
+// ---- 总加载
+async function loadAll(){
+  try{
+    OV=await GW.api('/api/overview').catch(()=>({}));
+    if(OV.error){return;}
+    const ks=await GW.api('/api/keys').catch(()=>({keys:[]}));
+    KEYS=ks.keys||[];
+    ORDERS=(await GW.api('/api/orders').catch(()=>({orders:[]}))).orders||[];
+    INVOICES=(await GW.api('/api/invoices').catch(()=>({invoices:[]}))).invoices||[];
+    const tk=await GW.api('/api/tickets').catch(()=>({tickets:[]}));
+    TICKETS=tk.tickets||[]; TICKET_CATS=tk.categories||[]; TICKET_PRIS=tk.priorities||[];
+    await loadCheckin(); await loadSub(); await loadReferral();
+    renderOverview(); renderKeys(); renderBilling(); renderSub(); renderReferral(); renderTickets(); renderAccount();
+    await loadDaily(); await loadLogs();
+  }catch(e){console.error(e);}
+}
+renderUser(); refreshMe(); loadAll();
+</script>
+</body></html>

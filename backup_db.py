@@ -31,7 +31,9 @@ LOCAL_DB = os.path.join(BASE, "data", "gateway.db")
 CONFIG_FILE = os.path.join(BASE, "db_config.json")
 LOG_FILE = os.path.join(BACKUP_DIR, "backup.log")
 
-TABLES = ["users", "sessions", "api_keys", "usage", "tickets", "sysmeta"]
+TABLES = ["users", "sessions", "api_keys", "usage", "tickets", "ticket_messages", "reset_codes", "sysmeta",
+          "groups", "models", "plans", "orders", "invoices", "sub_invites", "commissions",
+          "payouts", "redeem_codes", "redeem_logs", "checkins"]
 
 
 def log(msg):
