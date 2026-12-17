@@ -1,3 +1,3 @@
-# 网关原型仅用 Python 标准库，无第三方依赖。
-# 保留此文件是为了兼容 Render 的 buildCommand（pip install -r requirements.txt）。
-# 若日后接入真实模型 SDK（openai / zhipuai 等），在此追加。
+# 云端持久数据库驱动：PostgreSQL（Neon / Render Postgres 等）
+# 本地无 DATABASE_URL 时自动用 Python 标准库 sqlite3，不依赖此包也能跑。
+psycopg[binary]>=3.1
