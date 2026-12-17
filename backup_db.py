@@ -189,16 +189,45 @@ tr:last-child td{border-bottom:none}.mono{font-family:Consolas,monospace;color:v
     return idx
 
 
+SITE_URL = "https://huige-model-gateway.onrender.com"
+BACKUP_TOKEN = "gw-backup-2026-claw"
+
+
+def dump_online():
+    """从线上站点的受保护接口拉取全库数据（无需数据库凭证）"""
+    import urllib.request
+    url = "%s/api/backup/export?token=%s" % (SITE_URL, BACKUP_TOKEN)
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        payload = json.loads(r.read().decode())
+    if not payload.get("ok"):
+        raise RuntimeError("线上导出失败：%s" % payload.get("error"))
+    return {"_meta": payload["meta"], "tables": payload["tables"]}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--keep", type=int, default=30, help="保留最近多少份备份（默认30）")
-    ap.add_argument("--sqlite", action="store_true", help="强制备份本地 SQLite（测试用）")
+    ap.add_argument("--sqlite", action="store_true", help="备份本地 SQLite（本地测试用）")
+    ap.add_argument("--online", action="store_true", help="从线上站点拉取备份（默认推荐）")
+    ap.add_argument("--local-db", action="store_true", help="从本地/Neon 数据库直连备份（需配 DATABASE_URL）")
     args = ap.parse_args()
 
-    dsn = get_dsn(force_sqlite=args.sqlite)
-    log("=== 开始备份（数据源：%s）===" % ("Neon Postgres" if dsn else "本地 SQLite"))
+    # 默认走在线备份（最省事，不需要任何数据库凭证）
+    mode_online = args.online or not (args.sqlite or args.local_db)
     try:
-        data = dump_all(dsn, args.sqlite)
+        if mode_online:
+            log("=== 开始备份（数据源：线上站点 API）===")
+            data = dump_online()
+        elif args.sqlite:
+            log("=== 开始备份（数据源：本地 SQLite）===")
+            data = dump_all(None, True)
+        else:
+            dsn = get_dsn()
+            log("=== 开始备份（数据源：%s）===" % ("Neon Postgres" if dsn else "本地 SQLite"))
+            data = dump_all(dsn, False)
+        for t, rows in data.get("tables", {}).items():
+            log("  导出表 %-10s %d 行" % (t, len(rows)))
         save_backup(data)
         cleanup(args.keep)
         idx = gen_index()
