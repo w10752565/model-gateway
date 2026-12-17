@@ -1331,18 +1331,25 @@ async function resetAll(){
   toast('已重置'); loadAll();
 }
 
-// ---- 总加载
+// ---- 总加载（并发竞态防护：只有最后一次请求能写入全局并渲染）
+let LOAD_SEQ=0;
 async function loadAll(){
+  const seq=++LOAD_SEQ;
   try{
-    OV=await GW.api('/api/overview').catch(()=>({}));
-    if(OV.error){return;}
+    const ov=await GW.api('/api/overview').catch(()=>({}));
+    if(ov.error||seq!==LOAD_SEQ)return;
     const ks=await GW.api('/api/keys').catch(()=>({keys:[]}));
-    KEYS=ks.keys||[];
-    ORDERS=(await GW.api('/api/orders').catch(()=>({orders:[]}))).orders||[];
-    INVOICES=(await GW.api('/api/invoices').catch(()=>({invoices:[]}))).invoices||[];
+    const orders=(await GW.api('/api/orders').catch(()=>({orders:[]}))).orders||[];
+    const invoices=(await GW.api('/api/invoices').catch(()=>({invoices:[]}))).invoices||[];
     const tk=await GW.api('/api/tickets').catch(()=>({tickets:[]}));
-    TICKETS=tk.tickets||[]; TICKET_CATS=tk.categories||[]; TICKET_PRIS=tk.priorities||[];
-    await loadCheckin(); await loadSub(); await loadReferral();
+    const tickets=tk.tickets||[], cats=tk.categories||[], pris=tk.priorities||[];
+    const ci=await GW.api('/api/checkin').catch(()=>({checked_today:false,streak:0}));
+    const sub=ov.is_sub?{is_sub:true}:await GW.api('/api/sub').catch(()=>({sub_enabled:false,invites:[],members:[]}));
+    const ref=await GW.api('/api/referral').catch(()=>({partner:false,stats:null,payouts:[]}));
+    if(seq!==LOAD_SEQ)return;
+    OV=ov; KEYS=ks.keys||[]; ORDERS=orders; INVOICES=invoices;
+    TICKETS=tickets; TICKET_CATS=cats; TICKET_PRIS=pris;
+    CHECKIN=ci; SUB=sub; REF=ref;
     renderOverview(); renderKeys(); renderBilling(); renderSub(); renderReferral(); renderTickets(); renderAccount();
     await loadDaily(); await loadLogs();
   }catch(e){console.error(e);}
