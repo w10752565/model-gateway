@@ -202,7 +202,10 @@ def dump_online():
         payload = json.loads(r.read().decode())
     if not payload.get("ok"):
         raise RuntimeError("线上导出失败：%s" % payload.get("error"))
-    return {"_meta": payload["meta"], "tables": payload["tables"]}
+    meta = dict(payload["meta"])
+    meta["generator"] = "backup_db.py (online)"
+    meta["total_rows"] = sum(len(rows) for rows in payload["tables"].values())
+    return {"_meta": meta, "tables": payload["tables"]}
 
 
 def main():
