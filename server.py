@@ -25,6 +25,10 @@ import threading
 import sqlite3
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+try:
+    import mailer
+except Exception:
+    mailer = None
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.path.join(BASE, "data")
@@ -246,6 +250,26 @@ class Handler(BaseHTTPRequestHandler):
             return send(self, 200, {"ok": True, "mode": DB.mode,
                                     "auth": True, "ts": time.time()})
 
+        # ---- 备份导出（密钥保护，供 backup_db.py 每天从线上拉数据）
+        # 密钥可用环境变量 BACKUP_TOKEN 覆盖；默认值为原型内置钥匙
+        if path == "/api/backup/export":
+            expect = os.environ.get("BACKUP_TOKEN", "gw-backup-2026-claw")
+            got = q.get("token", [""])[0]
+            if got != expect:
+                return send(self, 401, {"error": {"message": "备份密钥错误", "code": "BAD_TOKEN"}})
+            with LOCK:
+                tables = {}
+                for t in ["users", "sessions", "api_keys", "usage", "tickets", "sysmeta", "reset_codes"]:
+                    try:
+                        tables[t] = DB.query("SELECT * FROM %s" % t)
+                    except Exception:
+                        tables[t] = []
+                return send(self, 200, {"ok": True,
+                    "meta": {"mode": DB.mode, "ts": time.time(),
+                             "backup_time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                             "source": "线上站点（API导出）"},
+                    "tables": tables})
+
         # ---- OpenAI 兼容：模型列表（API Key 鉴权）
         if path == "/v1/models":
             key = find_key(bearer(self))
@@ -355,15 +379,22 @@ class Handler(BaseHTTPRequestHandler):
                 u = DB.one("SELECT id FROM users WHERE email=?", (email,))
                 if not u:
                     # 安全起见：邮箱不存在也不明说（防枚举），仍返回 ok
-                    return send(self, 200, {"ok": True,
-                        "notice": "若该邮箱已注册，重置码已生成（演示模式直接显示）",
-                        "demo_code": None})
+                    return send(self, 200, {"ok": True, "email_sent": True,
+                        "notice": "若该邮箱已注册，重置码已发送到邮箱，请查收（15分钟内有效）"})
                 code = "%06d" % (uuid.uuid4().int % 1000000)
                 DB.execute("DELETE FROM reset_codes WHERE email=?", (email,))
                 DB.execute("INSERT INTO reset_codes(email,code,expires,used) VALUES(?,?,?,0)",
                            (email, code, time.time() + 900))  # 15分钟有效
-                return send(self, 200, {"ok": True,
-                    "notice": "重置码已生成，15 分钟内有效（演示模式直接显示，生产环境会发到邮箱）",
+                # 发邮件；失败/未配置则降级为演示模式（把码返回前端显示）
+                sent, msg = False, "邮件模块未加载"
+                if mailer:
+                    sent, msg = mailer.send_code(email, code, "找回密码")
+                if sent:
+                    return send(self, 200, {"ok": True, "email_sent": True,
+                        "notice": "重置验证码已发送到你的邮箱，请查收（15分钟内有效）"})
+                # 降级：演示模式显示验证码
+                return send(self, 200, {"ok": True, "email_sent": False,
+                    "notice": "%s（演示模式直接显示）" % msg,
                     "demo_code": code})
 
         # ---------------- 找回密码·第2步：用重置码设新密码（无需登录）
