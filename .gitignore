@@ -1,0 +1,13 @@
+# 运行时数据（含 Key 哈希、用量、余额、账号）——不入库，保护隐私
+data/
+backups/
+
+# Python 缓存
+__pycache__/
+*.pyc
+*.pyo
+
+# 本地环境
+.env
+.venv/
+venv/
