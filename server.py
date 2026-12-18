@@ -2346,6 +2346,40 @@ class Handler(BaseHTTPRequestHandler):
                     return send_err(self, err)
             return send(self, 200, sse_chunks(ctx), "text/event-stream; charset=utf-8")
 
+        # ---------------- 管理员：上游模型探测（验证真实 model id 是否生效）
+        # 用服务端已配的上游 Key 直连移动云，返回原始响应里的 model 字段，
+        # 用来一锤定音确认「我们发 1017，移动云认不认 1017」。
+        if path == "/api/admin/upstream/probe":
+            tok = self.headers.get("X-Admin-Token", "").strip()
+            if not tok or tok != ADMIN_TOKEN:
+                return send(self, 401, api_error("管理员口令错误", "BAD_ADMIN_TOKEN"))
+            probe_key = (os.environ.get("MOMA_API_KEY") or "").strip()
+            if not probe_key:
+                return send(self, 400, api_error("MOMA_API_KEY 未配置"))
+            models = body.get("models") or ["deepseek-v4.1-flash-1017", "deepseek-v4.1-flash",
+                                            "deepseek-v4-flash-0731", "deepseek-v4.1-flash-1017-invalid"]
+            out = []
+            for mid in models[:10]:
+                mid = str(mid)[:80]
+                payload = json.dumps({"model": mid, "messages": [{"role": "user", "content": "hi"}],
+                                      "max_tokens": 5}).encode("utf-8")
+                req = urllib.request.Request("https://moma.cmecloud.cn/v1/chat/completions",
+                    data=payload, headers={"Authorization": "Bearer " + probe_key,
+                    "Content-Type": "application/json"}, method="POST")
+                rec = {"requested_model": mid}
+                try:
+                    with urllib.request.urlopen(req, timeout=30) as resp:
+                        j = json.loads(resp.read().decode("utf-8", "replace"))
+                    rec.update({"http": 200, "response_model": j.get("model"),
+                                "usage": j.get("usage"),
+                                "content": str(((j.get("choices") or [{}])[0].get("message") or {}).get("content") or "")[:80]})
+                except urllib.error.HTTPError as e:
+                    rec.update({"http": e.code, "error": e.read().decode("utf-8", "replace")[:200]})
+                except Exception as e:
+                    rec.update({"http": -1, "error": str(e)[:200]})
+                out.append(rec)
+            return send(self, 200, {"ok": True, "probes": out})
+
         # ---------------- 管理员：批量生成兑换码（X-Admin-Token = BACKUP_TOKEN）
         if path == "/api/admin/redeem/gen":
             tok = self.headers.get("X-Admin-Token", "").strip()
