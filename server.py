@@ -1120,6 +1120,7 @@ def gateway_call(h, body, proto="chat", model_override=None):
         "reply": reply, "in_tok": in_tok, "out_tok": out_tok,
         "cache_read": cache_read, "cache_write": cache_write,
         "calc": calc, "layers": layers, "proto": proto, "key": key,
+        "via_upstream": bool(spec),
     }, None
 
 
@@ -2074,7 +2075,8 @@ class Handler(BaseHTTPRequestHandler):
                 "_billing": {"request_id": rid, "group": gid, "group_name": model.get("group_name"),
                              "discount_pct": calc["pct"], "list_cost": calc["list_cost"],
                              "charged": calc["charged"], "breakdown": calc["breakdown"], "layers": layers},
-                "_notice": "本地模拟响应·未连接真实模型 | 本次实扣 ¥%.6f（标价 ¥%.6f × 分组折扣 %.0f%%）"
+                "_notice": ("上游总闸真实转发 | " if ctx.get("via_upstream") else "本地模拟响应·未连接真实模型 | ")
+                           + "本次实扣 ¥%.6f（标价 ¥%.6f × 分组折扣 %.0f%%）"
                            % (calc["charged"], calc["list_cost"], calc["pct"] * 100),
             })
 
