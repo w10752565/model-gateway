@@ -363,15 +363,8 @@ MIGRATIONS = {
 class Store:
     def __init__(self):
         self.pg = bool(DATABASE_URL and _psycopg)
-        if self.pg:
-            self.conn = _psycopg.connect(DATABASE_URL, autocommit=True,
-                                         row_factory=_dict_row)
-            self.mode = "postgres"
-        else:
-            os.makedirs(DATA_DIR, exist_ok=True)
-            self.conn = sqlite3.connect(DB_FILE, check_same_thread=False)
-            self.conn.row_factory = sqlite3.Row
-            self.mode = "sqlite"
+        self.conn = self._new_conn()
+        self.mode = "postgres" if self.pg else "sqlite"
         with LOCK:
             for stmt in SCHEMA:
                 self.execute(stmt)
@@ -380,19 +373,65 @@ class Store:
             if not self.one("SELECT v FROM sysmeta WHERE k='seq'"):
                 self.execute("INSERT INTO sysmeta(k,v) VALUES('seq','0')")
 
+    def _new_conn(self):
+        if self.pg:
+            return _psycopg.connect(DATABASE_URL, autocommit=True,
+                                    row_factory=_dict_row)
+        os.makedirs(DATA_DIR, exist_ok=True)
+        conn = sqlite3.connect(DB_FILE, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _conn_usable(self):
+        """连接是否仍可用。psycopg 提供 closed 标志；sqlite 恒为可用。"""
+        if not self.pg:
+            return True
+        try:
+            return not self.conn.closed
+        except Exception:
+            return False
+
+    def _reconnect(self):
+        """服务端（Render/Neon 空闲回收）关闭连接后重建。用 LOCK 防止并发重复建连。"""
+        with LOCK:
+            if self._conn_usable():
+                return
+            try:
+                self.conn.close()
+            except Exception:
+                pass
+            self.conn = self._new_conn()
+
+    def _cursor(self, sql, params):
+        """拿游标；连接被服务端关闭时自动重连并重试一次。"""
+        if not self._conn_usable():
+            self._reconnect()
+        try:
+            cur = self.conn.cursor()
+            cur.execute(self._sql(sql), tuple(params))
+            return cur
+        except Exception as ex:
+            # psycopg.OperationalError: the connection is closed / server closed connection
+            if self.pg and ("connection is closed" in str(ex).lower()
+                            or "closed" in str(type(ex)).lower()
+                            or "operationalerror" in type(ex).__name__.lower()):
+                self._reconnect()
+                cur = self.conn.cursor()
+                cur.execute(self._sql(sql), tuple(params))
+                return cur
+            raise
+
     def _sql(self, sql):
         return sql.replace("?", "%s") if self.pg else sql
 
     def execute(self, sql, params=()):
-        cur = self.conn.cursor()
-        cur.execute(self._sql(sql), tuple(params))
+        cur = self._cursor(sql, params)
         if not self.pg:
             self.conn.commit()
         return cur
 
     def query(self, sql, params=()):
-        cur = self.conn.cursor()
-        cur.execute(self._sql(sql), tuple(params))
+        cur = self._cursor(sql, params)
         return [dict(r) for r in cur.fetchall()]
 
     def one(self, sql, params=()):
