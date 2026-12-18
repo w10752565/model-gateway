@@ -205,7 +205,12 @@
   .lg i{width:10px;height:10px;border-radius:3px;display:inline-block}
   /* 充值 */
   .prod-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+  #walletGrid{grid-template-columns:repeat(2,1fr)}
+  #monthlyGrid{grid-template-columns:repeat(2,1fr)}
   .prod{background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:6px}
+  .prod.tier{padding:12px 14px;transition:border-color .15s,background .15s}
+  .prod.tier:hover{border-color:var(--cyan)}
+  .prod.tier.sel{border-color:var(--cyan);background:rgba(56,189,248,.10);box-shadow:0 0 0 1px var(--cyan) inset}
   .prod .t{font-weight:700}
   .prod .p{font-size:20px;font-weight:800;color:var(--cyan)}
   .prod .btn{margin-top:auto}
@@ -440,12 +445,29 @@
 
     <!-- 购买服务 -->
     <div class="page" id="p-shop">
-      <div class="panel" id="topupPanel"><h3>购买服务 <span class="sub">微信 / 支付宝扫码付款</span></h3>
-        <div class="prod-grid" id="prodGrid"></div>
-        <div class="row2" style="margin-top:16px;max-width:560px">
-          <div class="field" style="margin:0"><label>支付方式</label><select id="payMethod"></select></div>
+      <div class="panel" id="topupPanel"><h3>购买服务 <span class="sub">微信 / 支付宝扫码付款，付款后点「我已付款」即时到账</span></h3>
+        <div style="display:grid;grid-template-columns:1.1fr 1fr;gap:18px;align-items:start">
+          <!-- 充值钱包 -->
+          <div>
+            <div style="font-weight:600;margin:2px 0 10px">充值钱包 <span class="dim" style="font-weight:400;font-size:12px">· 充多少到多少，永久有效，按量扣费</span></div>
+            <div class="prod-grid" id="walletGrid"></div>
+            <div class="row2" style="margin-top:12px">
+              <div class="field" style="margin:0;flex:1"><label>支付方式</label><select id="payMethod"></select></div>
+              <button class="btn btn-primary" onclick="openPay('wallet')" style="align-self:flex-end">充值</button>
+            </div>
+          </div>
+          <!-- 一周畅用包 -->
+          <div>
+            <div style="font-weight:600;margin:2px 0 10px">选择一周畅用包 <span class="badge">灵活购买</span></div>
+            <div class="prod-grid" id="weeklyGrid"></div>
+          </div>
         </div>
-        <p class="dim" style="margin:12px 0 0">月卡每天 0 点（北京时间）重置当日额度、不结转；7天卡整池有效期内不限日额度；体验券仅标准分组可用且最先扣。</p>
+        <!-- 月卡套餐 -->
+        <div style="margin-top:20px">
+          <div style="font-weight:600;margin:2px 0 10px">选择月卡套餐 <span class="dim" style="font-weight:400;font-size:12px">· 开通 30 天，每日 0 点（北京时间）重置当日额度</span></div>
+          <div class="prod-grid" id="monthlyGrid"></div>
+        </div>
+        <p class="dim" style="margin:14px 0 0">月卡每日额度不结转；7天卡整池有效期内不限日额度；体验券仅标准分组可用且最先扣。</p>
       </div>
     </div>
 
@@ -1135,29 +1157,42 @@ function renderBilling(){
   const cur=sel.value;
   sel.innerHTML=Object.keys(OV.methods||{}).map(k=>`<option value="${k}">${esc(OV.methods[k])}</option>`).join('');
   if(cur) sel.value=cur;
-  // 商品
+  // 商品 —— 照 HeyRoute 购买服务布局：自填金额 + 固定档位 + 周包 + 月卡
   const pr=OV.products||{};
   const weekly=pr.weekly||{}, mb=pr.monthly_basic||{}, mp=pr.monthly_pro||{};
-  document.getElementById('prodGrid').innerHTML=`
-    <div class="prod"><div class="t">钱包充值（按量）</div>
-      <div class="dim">充多少到多少，永久有效，按量扣费</div>
-      <div style="display:flex;gap:8px;align-items:center;margin-top:4px">
+  const WALLET_TIERS=[10,50,100,200,500];
+  document.getElementById('walletGrid').innerHTML=`
+    <div class="prod" style="grid-column:1/-1">
+      <div class="t">自定义金额</div>
+      <div class="dim">充多少到多少，永久有效</div>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
         <span class="p">¥</span><input id="walletAmt" type="number" min="1" step="1" value="100"
           style="width:100%;padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--ink);font-size:15px">
       </div>
-      <button class="btn btn-primary btn-sm" onclick="openPay('wallet')">立即充值</button></div>
-    <div class="prod"><div class="t">${esc(weekly.name||'7天卡')}</div>
+    </div>
+    ${WALLET_TIERS.map(a=>`<div class="prod tier" onclick="pickWallet(${a})" style="cursor:pointer">
+      <div class="p">¥${a}.00</div><div class="dim">到账 ¥${a}</div></div>`).join('')}`;
+  document.getElementById('weeklyGrid').innerHTML=`
+    <div class="prod" style="grid-column:1/-1">
+      <div class="t">${esc(weekly.name||'7天卡')} <span class="badge">灵活购买</span></div>
       <div class="p">¥${weekly.price||39}</div>
       <div class="dim">到账 ¥${weekly.credit||60} 额度 · ${weekly.days||7} 天有效</div>
       <div class="dim">有效期内整池可用，不限日额度</div>
-      <button class="btn btn-primary btn-sm" onclick="openPay('weekly')">立即购买</button></div>
-    <div class="prod"><div class="t">月卡（每日额度，0 点重置）</div>
-      <div style="display:flex;justify-content:space-between;align-items:center"><span>${esc(mb.name||'月卡·标准')}</span><b class="p">¥${mb.price||99}</b></div>
+      <button class="btn btn-primary btn-sm" style="margin-top:8px" onclick="openPay('weekly')">购买一周畅用包</button>
+    </div>`;
+  document.getElementById('monthlyGrid').innerHTML=`
+    <div class="prod">
+      <div style="display:flex;justify-content:space-between;align-items:center"><span class="t">${esc(mb.name||'月卡·标准')}</span></div>
+      <div class="p">¥${mb.price||99}</div>
       <div class="dim">到账 ¥${mb.credit||150} · 每日 ¥${mb.daily||5} · ${mb.days||30} 天</div>
-      <button class="btn btn-ghost btn-sm" onclick="openPay('monthly_basic')">购买月卡·标准</button>
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><span>${esc(mp.name||'月卡·进阶')}</span><b class="p">¥${mp.price||199}</b></div>
+      <button class="btn btn-ghost btn-sm" style="margin-top:8px" onclick="openPay('monthly_basic')">购买</button>
+    </div>
+    <div class="prod">
+      <div style="display:flex;justify-content:space-between;align-items:center"><span class="t">${esc(mp.name||'月卡·进阶')}</span></div>
+      <div class="p">¥${mp.price||199}</div>
       <div class="dim">到账 ¥${mp.credit||320} · 每日 ¥${mp.daily||12} · ${mp.days||30} 天</div>
-      <button class="btn btn-ghost btn-sm" onclick="openPay('monthly_pro')">购买月卡·进阶</button></div>`;
+      <button class="btn btn-ghost btn-sm" style="margin-top:8px" onclick="openPay('monthly_pro')">购买</button>
+    </div>`;
   document.getElementById('deductOrder').value=OV.deduct_order||'benefits_first';
   document.getElementById('orderBody').innerHTML=ORDERS.length?ORDERS.map(o=>`<tr>
     <td class="mono">${esc(o.id)}</td><td>${esc(o.name)}</td>
@@ -1173,6 +1208,14 @@ function renderBilling(){
     :'<tr><td colspan="7" class="empty">暂无发票</td></tr>';
 }
 let PAY_PRODUCT='wallet';
+function pickWallet(a){
+  const el=document.getElementById('walletAmt'); if(!el)return;
+  el.value=a;
+  document.querySelectorAll('#walletGrid .prod.tier').forEach(x=>x.classList.remove('sel'));
+  const hit=[...document.querySelectorAll('#walletGrid .prod.tier')].find(x=>x.textContent.includes('¥'+a));
+  if(hit)hit.classList.add('sel');
+  el.scrollIntoView({block:'nearest',behavior:'smooth'});
+}
 function openPay(product){
   PAY_PRODUCT=product;
   const pr=OV.products||{};
