@@ -283,6 +283,7 @@
     </header>
     <main class="main">
       <div class="phead"><h1 id="pageTitle">数据看板</h1></div>
+      <div id="loadStatus" style="display:none;margin:0 0 14px;padding:10px 14px;border-radius:8px;font-size:13px"></div>
 
     <!-- 数据看板 -->
     <div class="page show" id="p-overview">
@@ -405,10 +406,10 @@
       <div class="panel"><h3>我的卡 / 券 <span class="sub">体验券 → 月卡 → 7天卡 → 钱包（顺序可在下方切换）</span></h3>
         <div class="plan-grid" id="planCards"></div>
       </div>
-      <div class="panel" id="topupPanel"><h3>充值（模拟支付，不扣真钱）</h3>
+      <div class="panel" id="topupPanel"><h3>充值（微信 / 支付宝扫码）</h3>
         <div class="prod-grid" id="prodGrid"></div>
         <div class="row2" style="margin-top:16px;max-width:560px">
-          <div class="field" style="margin:0"><label>支付方式（模拟）</label><select id="payMethod"></select></div>
+          <div class="field" style="margin:0"><label>支付方式</label><select id="payMethod"></select></div>
           <div class="field" style="margin:0"><label>扣费顺序</label>
             <select id="deductOrder" onchange="saveDeductOrder()">
               <option value="benefits_first">权益优先（券 → 月卡 → 7天卡 → 钱包）</option>
@@ -463,7 +464,7 @@
         <div class="card"><div class="lbl">应收账款</div><div class="val" id="finRecv">¥0</div></div>
         <div class="card"><div class="lbl">已发放授信</div><div class="val g" id="finGrant">¥0</div></div>
       </div>
-      <div class="panel"><h3>人民币钱包 <span class="sub">模拟充值，不扣真钱</span></h3>
+      <div class="panel"><h3>人民币钱包 <span class="sub">扫码充值</span></h3>
         <div style="display:flex;gap:10px;max-width:420px"><input id="rmbAmt" type="number" min="1" step="0.01" value="100" style="flex:1;padding:9px 12px;background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--ink)">
         <button class="btn btn-primary" onclick="finTopup()">充值</button></div>
       </div>
@@ -573,7 +574,7 @@
       <div class="panel"><h3>快速开始 <span class="sub">换 Base URL 即可调用</span></h3>
         <p class="sub" style="margin:0 0 10px">Base URL：<span class="mono" id="baseUrl">—</span></p>
         <div class="code" id="curlSample"></div>
-        <p class="dim" style="margin:10px 0 0">⚠️ 本地原型：返回模拟文本，不连真实模型；充值/支付均为模拟，不扣真钱。</p>
+        <p class="dim" style="margin:10px 0 0">未加入注册表的模型返回本地模拟文本；已接入移动云的模型（如 1017）为真实调用。充值走微信 / 支付宝扫码，按自填金额到账。</p>
       </div>
     </div>
 
@@ -671,6 +672,22 @@
   <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:20px">
     <button class="btn btn-ghost" onclick="closeModal('invoiceModal')">取消</button>
     <button class="btn btn-primary" onclick="submitInvoice()">提交开票</button>
+  </div>
+</div></div>
+
+<!-- 收款码充值弹窗 -->
+<div class="modal" id="payModal"><div class="modal-box" style="max-width:440px">
+  <h3>扫码充值</h3>
+  <p class="dim" style="margin:0 0 12px;font-size:12.5px">请用微信或支付宝扫描下方收款码付款，付款后填写金额确认到账。</p>
+  <div style="display:flex;gap:14px;justify-content:center;margin:14px 0">
+    <div style="text-align:center"><div id="qrWechat" style="width:180px;height:180px;border:1px solid var(--line);border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:12px;background:var(--bg)">微信收款码<br>（图片待上传）</div><div class="dim" style="font-size:12px;margin-top:6px">微信</div></div>
+    <div style="text-align:center"><div id="qrAlipay" style="width:180px;height:180px;border:1px solid var(--line);border-radius:8px;display:flex;align-items:center;justify-content:center;color:var(--dim);font-size:12px;background:var(--bg)">支付宝收款码<br>（图片待上传）</div><div class="dim" style="font-size:12px;margin-top:6px">支付宝</div></div>
+  </div>
+  <div class="field"><label>充值金额（元）</label><input id="payAmount" type="number" min="1" step="1" placeholder="输入你实际付款的金额"></div>
+  <p class="dim" style="margin:8px 0 0;font-size:11.5px;color:var(--status-warning)">⚠ 请确认已真实付款后再提交；本原型按自填金额自动到账，无自动核销。</p>
+  <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:18px">
+    <button class="btn btn-ghost" onclick="closeModal('payModal')">取消</button>
+    <button class="btn btn-primary" onclick="confirmPay()">我已付款，确认到账</button>
   </div>
 </div></div>
 
@@ -1087,19 +1104,19 @@ function renderBilling(){
         <span class="p">¥</span><input id="walletAmt" type="number" min="1" step="1" value="100"
           style="width:100%;padding:8px 10px;background:var(--bg);border:1px solid var(--line);border-radius:8px;color:var(--ink);font-size:15px">
       </div>
-      <button class="btn btn-primary btn-sm" onclick="topup('wallet')">立即充值</button></div>
+      <button class="btn btn-primary btn-sm" onclick="openPay('wallet')">立即充值</button></div>
     <div class="prod"><div class="t">${esc(weekly.name||'7天卡')}</div>
       <div class="p">¥${weekly.price||39}</div>
       <div class="dim">到账 ¥${weekly.credit||60} 额度 · ${weekly.days||7} 天有效</div>
       <div class="dim">有效期内整池可用，不限日额度</div>
-      <button class="btn btn-primary btn-sm" onclick="topup('weekly')">立即购买</button></div>
+      <button class="btn btn-primary btn-sm" onclick="openPay('weekly')">立即购买</button></div>
     <div class="prod"><div class="t">月卡（每日额度，0 点重置）</div>
       <div style="display:flex;justify-content:space-between;align-items:center"><span>${esc(mb.name||'月卡·标准')}</span><b class="p">¥${mb.price||99}</b></div>
       <div class="dim">到账 ¥${mb.credit||150} · 每日 ¥${mb.daily||5} · ${mb.days||30} 天</div>
-      <button class="btn btn-ghost btn-sm" onclick="topup('monthly_basic')">购买月卡·标准</button>
+      <button class="btn btn-ghost btn-sm" onclick="openPay('monthly_basic')">购买月卡·标准</button>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><span>${esc(mp.name||'月卡·进阶')}</span><b class="p">¥${mp.price||199}</b></div>
       <div class="dim">到账 ¥${mp.credit||320} · 每日 ¥${mp.daily||12} · ${mp.days||30} 天</div>
-      <button class="btn btn-ghost btn-sm" onclick="topup('monthly_pro')">购买月卡·进阶</button></div>`;
+      <button class="btn btn-ghost btn-sm" onclick="openPay('monthly_pro')">购买月卡·进阶</button></div>`;
   document.getElementById('deductOrder').value=OV.deduct_order||'benefits_first';
   document.getElementById('orderBody').innerHTML=ORDERS.length?ORDERS.map(o=>`<tr>
     <td class="mono">${esc(o.id)}</td><td>${esc(o.name)}</td>
@@ -1114,15 +1131,26 @@ function renderBilling(){
     <td><button class="btn btn-ghost btn-sm" onclick="printInvoice('${esc(v.id)}')">查看 / 打印</button></td></tr>`).join('')
     :'<tr><td colspan="7" class="empty">暂无发票</td></tr>';
 }
-async function topup(product){
-  const method=document.getElementById('payMethod').value||'alipay';
-  const body={product,method};
-  if(product==='wallet'){
-    body.amount=document.getElementById('walletAmt').value;
-  }
+let PAY_PRODUCT='wallet';
+function openPay(product){
+  PAY_PRODUCT=product;
+  const pr=OV.products||{};
+  let amt='';
+  if(product==='wallet') amt=document.getElementById('walletAmt')?.value||'100';
+  else if(product==='weekly') amt=String(pr.weekly?.price||39);
+  else if(product==='monthly_basic') amt=String(pr.monthly_basic?.price||99);
+  else if(product==='monthly_pro') amt=String(pr.monthly_pro?.price||199);
+  document.getElementById('payAmount').value=amt;
+  openModal('payModal');
+}
+async function confirmPay(){
+  const amt=document.getElementById('payAmount').value;
+  if(!amt||Number(amt)<=0){toast('请填写充值金额');return;}
+  closeModal('payModal');
+  const body={product:PAY_PRODUCT,method:'alipay',amount:amt};
   const r=await GW.api('/api/topup',{method:'POST',body:JSON.stringify(body)});
   if(r.error){toast(errMsg(r));return;}
-  toast('支付成功（模拟）· 订单 '+r.order.id); loadAll();
+  toast('充值到账 ¥'+amt+' · 订单 '+r.order.id); loadAll();
 }
 async function saveDeductOrder(){
   const od=document.getElementById('deductOrder').value;
@@ -1260,8 +1288,10 @@ async function loadFinance(){
 }
 async function finTopup(){
   const amt=document.getElementById('rmbAmt').value;
+  if(!amt||Number(amt)<=0){toast('请填写充值金额');return;}
+  if(!confirm('请确认已通过微信/支付宝扫码付款 ¥'+amt+'。\n（本原型按自填金额自动到账，无自动核销）'))return;
   const r=await GW.api('/api/rmb-wallet/topup',{method:'POST',body:JSON.stringify({amount:Number(amt)})});
-  if(r.error){toast(errMsg(r));return;}toast('充值成功（模拟）');loadFinance();
+  if(r.error){toast(errMsg(r));return;}toast('充值到账 ¥'+amt);loadFinance();
 }
 async function finAddRecv(){
   const customer=prompt('客户名称','企业客户');if(!customer)return;
@@ -1566,12 +1596,23 @@ async function resetAll(){
 
 // ---- 总加载（并发竞态防护：只有最后一次请求能写入全局并渲染）
 let LOAD_SEQ=0;
-async function loadAll(){
+function setLoadStatus(state,msg){
+  const el=document.getElementById('loadStatus');
+  if(!el)return;
+  if(state==='ok'){ el.style.display='none'; return; }
+  el.style.display='';
+  el.style.background=state==='loading'?'var(--muted)':'var(--status-warning-surface)';
+  el.style.color=state==='loading'?'var(--muted-foreground)':'var(--status-warning)';
+  el.innerHTML=(state==='loading'?'⏳ ':'⚠ ')+msg+(state==='error'?' <button class="btn btn-sm" style="margin-left:8px" onclick="loadAll()">重试</button>':'');
+}
+async function loadAll(attempt){
+  attempt=attempt||0;
   const seq=++LOAD_SEQ;
+  if(attempt===0)setLoadStatus('loading','正在加载账户数据…');
   try{
     // 关键：失败返回 null（不是空对象！）。空对象会覆盖已加载好的数据，
     // 让用户「重新登录后 Key/余额消失」。null = 本次没拿到，保留上一次的有效值。
-    const soft=(path,fallback)=>GW.api(path,{timeout:9000}).catch(()=>null);
+    const soft=(path,fallback)=>GW.api(path,{timeout:15000}).catch(()=>null);
     const val=(r,fb)=>r==null?fb:r;
     const [ov,ks,orders,invoices,tk,ci,ib]=await Promise.all([
       soft('/api/overview'), soft('/api/keys'),
@@ -1579,8 +1620,14 @@ async function loadAll(){
       soft('/api/tickets'), soft('/api/checkin'), soft('/api/inbox'),
     ]);
     if(seq!==LOAD_SEQ)return;
-    // 核心数据失败就整轮放弃保留旧值，绝不写空
-    if(ov==null||ov.error||ks==null){ console.warn('loadAll: 核心接口失败，保留上次数据'); return; }
+    // 核心数据失败：绝不写空。有旧值就保留；没有旧值就重试最多3次，仍失败显示重试按钮。
+    if(ov==null||ov.error||ks==null){
+      console.warn('loadAll: 核心接口失败，attempt='+attempt);
+      if(attempt<2 && !OV){ setTimeout(()=>loadAll(attempt+1), (attempt+1)*1500); return; }
+      if(!OV) setLoadStatus('error','数据加载失败（服务端可能正在唤醒）。请点重试。');
+      return;
+    }
+    setLoadStatus('ok');
     const tickets=val(tk,{tickets:[]}), cats=val(tk,{}).categories||[], pris=val(tk,{}).priorities||[];
     const [sub,ref,chU,chR,chP,fW,fR,fG]=await Promise.all([
       ov.is_sub?Promise.resolve({is_sub:true}):soft('/api/sub'),
