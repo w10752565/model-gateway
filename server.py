@@ -1399,7 +1399,7 @@ def pay_commission(uid, oid, pay, now):
 
 
 def perform_topup(uid, product, amount=None, method="alipay"):
-    """模拟支付下单并即时到账（钱包 / 7天卡 / 月卡）。子账户禁止充值/买套餐。"""
+    """扫码支付下单并即时到账（钱包 / 7天卡 / 月卡）。子账户禁止充值/买套餐。"""
     ensure_not_sub(uid)
     if method not in TOPUP_METHODS:
         raise ValueError("不支持的支付方式")
@@ -2530,7 +2530,7 @@ class Handler(BaseHTTPRequestHandler):
                               ON CONFLICT(user_id) DO UPDATE SET balance=rmb_wallet.balance+excluded.balance,updated=excluded.updated""",
                            (uid,amt,now_ts()))
                 w=DB.one("SELECT balance FROM rmb_wallet WHERE user_id=?",(uid,))
-            return send(self,200,{"ok":True,"balance":round(w["balance"],2),"notice":"模拟充值，未扣真钱"})
+            return send(self,200,{"ok":True,"balance":round(w["balance"],2),"notice":"扫码充值已到账（自填金额，无自动核销）"})
         if path == "/api/receivables":
             if is_sub: return send(self,403,api_error("子账户不能管理应收","SUB_ACCOUNT_FORBIDDEN"))
             action=str(body.get("action") or "add"); rid=str(body.get("id") or "")
