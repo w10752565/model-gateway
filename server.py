@@ -33,6 +33,8 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
+import urllib.request
+import urllib.error
 
 try:
     import mailer
@@ -80,6 +82,35 @@ CHECKIN_WEEK_BONUS = 0.50
 REDEEM_KINDS = ("wallet", "voucher", "weekly", "monthly")
 NOTIFY_CATEGORIES = ("计费与余额", "API 异常", "工单进度", "推广佣金", "系统公告")
 ADMIN_TOKEN = os.environ.get("BACKUP_TOKEN", "gw-backup-2026-claw")
+
+# ================= 上游总闸注册表（真实转发）============================================
+# 设计：移动云 MoMA = 唯一总出口。注册表把「对外模型 id」映射到「上游总闸」。
+#  - 总 Key 只从环境变量读（Render Secret），绝不写进源码/仓库。
+#  - 每个口子一条记录：out 模型 id -> {base_url, key_env, upstream_model, name, vendor, group_id, list_in, list_out}
+#  - 以后移动云多开一个模型，只需在 UPSTREAM_REGISTRY 加一条，转发逻辑不用动。
+#  - 未出现在注册表里的模型，继续走 mock_completion（原型演示），互不影响。
+# 格式（JSON，环境变量 UPSTREAM_REGISTRY）：
+# {"deepseek-v4-flash": {"base_url":"https://moma.cmecloud.cn/v1","key_env":"MOMA_API_KEY",
+#                        "upstream_model":"deepseek-v4-flash-0731","name":"DeepSeek V4 Flash",
+#                        "vendor":"移动云 MoMA","group_id":"standard","list_in":2.0,"list_out":10.0}}
+def _load_upstream_registry():
+    raw = os.environ.get("UPSTREAM_REGISTRY", "").strip()
+    if not raw:
+        return {}
+    try:
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def upstream_key(spec):
+    """总闸 Key：只从 spec.key_env 指定的环境变量读，绝不落库/落源码。"""
+    env_name = spec.get("key_env") or ""
+    return (os.environ.get(env_name) or "").strip() if env_name else ""
+
+
+UPSTREAM_REGISTRY = _load_upstream_registry()
 
 # ================= P4 定价页配置（REA 从 heyroute.ai 逆向抓取，2026-12-17）==================
 PRICING_GROUPS = [
@@ -463,6 +494,17 @@ class Store:
                                   list_cache_read,list_cache_write,note) VALUES(?,?,?,?,?,?,?,?,?)""",
                              (mid, name, vendor, gid, lin, lout,
                               round(lin * 0.1, 4), round(lin * 1.25, 4), note))
+        # 上游总闸注册模型自动上架（幂等）：移动云每开一个口子，注册表加一条即可
+        for mid, spec in UPSTREAM_REGISTRY.items():
+            if not self.one("SELECT id FROM models WHERE id=?", (mid,)):
+                lin = float(spec.get("list_in") or 2.0)
+                lout = float(spec.get("list_out") or 10.0)
+                self.execute("""INSERT INTO models(id,name,vendor,group_id,list_in,list_out,
+                                  list_cache_read,list_cache_write,note) VALUES(?,?,?,?,?,?,?,?,?)""",
+                             (mid, spec.get("name") or mid, spec.get("vendor") or "上游总闸",
+                              spec.get("group_id") or "standard", lin, lout,
+                              round(lin * 0.1, 4), round(lin * 1.25, 4),
+                              "上游总闸真实转发：" + str(spec.get("upstream_model") or mid)))
 
     def next_seq(self):
         with LOCK:
@@ -827,6 +869,60 @@ def mock_completion(model_id, messages):
     return reply, in_tok, out_tok
 
 
+def upstream_completion(model_id, spec, messages, body):
+    """转发到上游总闸（移动云 MoMA，OpenAI 兼容 /v1/chat/completions）。
+    返回 (reply, in_tok, out_tok)；失败抛 RuntimeError，由 gateway_call 转标准错误。
+    总闸 Key 只从 spec.key_env 环境变量读，不落库不进源码。"""
+    key = upstream_key(spec)
+    if not key:
+        raise RuntimeError("upstream key not configured (env: %s)" % (spec.get("key_env") or "?"))
+    base = (spec.get("base_url") or "").rstrip("/")
+    if not base.startswith("http"):
+        raise RuntimeError("upstream base_url invalid")
+    umodel = spec.get("upstream_model") or model_id
+    url = base + "/chat/completions"
+    payload = {"model": umodel, "messages": messages, "stream": False}
+    for k in ("temperature", "top_p", "max_tokens", "presence_penalty", "frequency_penalty", "stop"):
+        if k in body and body[k] is not None:
+            payload[k] = body[k]
+    data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    req = urllib.request.Request(url, data=data, headers={
+        "Authorization": "Bearer " + key,
+        "Content-Type": "application/json",
+        "User-Agent": "huige-model-gateway/1.0",
+    })
+    timeout = float(os.environ.get("UPSTREAM_TIMEOUT", "90"))
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")[:300]
+        raise RuntimeError("upstream HTTP %d: %s" % (e.code, detail))
+    except Exception as e:
+        raise RuntimeError("upstream unreachable: %s" % e)
+    try:
+        j = json.loads(raw)
+        choices = j.get("choices") or []
+        if not choices:
+            raise ValueError("no choices")
+        msg = choices[0].get("message") or {}
+        content = msg.get("content")
+        content = "" if content is None else str(content)
+        reasoning = msg.get("reasoning_content")
+        if reasoning:
+            content = content + "\n\n[思考过程]\n" + str(reasoning)
+        usage = j.get("usage") or {}
+        in_tok = int(usage.get("prompt_tokens") or 0)
+        out_tok = int(usage.get("completion_tokens") or 0)
+    except Exception as e:
+        raise RuntimeError("upstream bad response: %s | %s" % (e, raw[:200]))
+    if in_tok <= 0:
+        in_tok = max(8, sum(len(str(m.get("content") or "")) for m in (messages or [])) // 2)
+    if out_tok <= 0:
+        out_tok = max(4, len(content) // 2)
+    return content, in_tok, out_tok
+
+
 def check_key(raw, ip=None):
     """校验 API Key 自身限制。返回 (key_row, err)；err=(http, code, message)。"""
     if not raw:
@@ -982,11 +1078,22 @@ def gateway_call(h, body, proto="chat", model_override=None):
             for part in (c.get("parts") or []):
                 parts.append(str(part.get("text") or ""))
         msgs = [{"role": "user", "content": " ".join(parts)}]
-    reply, in_tok, out_tok = mock_completion(model_id, msgs)
-    if len(msgs) >= 3:
-        cache_read, cache_write = in_tok // 2, 0
+    spec = UPSTREAM_REGISTRY.get(model_id)
+    if spec:
+        # 真实上游：失败不扣费、记错误日志，返回标准错误
+        try:
+            reply, in_tok, out_tok = upstream_completion(model_id, spec, msgs, body)
+        except Exception as e:
+            err = (502, "upstream_error", str(e)[:300])
+            record_error(key, model_id, err, rid, now)
+            return None, err
+        cache_read, cache_write = 0, 0
     else:
-        cache_read, cache_write = 0, in_tok // 10
+        reply, in_tok, out_tok = mock_completion(model_id, msgs)
+        if len(msgs) >= 3:
+            cache_read, cache_write = in_tok // 2, 0
+        else:
+            cache_read, cache_write = 0, in_tok // 10
     calc = compute_cost(model, in_tok, out_tok, cache_read, cache_write)
     layers = deduct_balance(payer["id"], gid, calc["charged"], now)
     if layers is None:
