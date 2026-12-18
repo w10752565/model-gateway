@@ -86,11 +86,13 @@ ADMIN_TOKEN = os.environ.get("BACKUP_TOKEN", "gw-backup-2026-claw")
 # ================= 上游总闸注册表（真实转发）============================================
 # 设计：移动云 MoMA = 唯一总出口。注册表把「对外模型 id」映射到「上游总闸」。
 #  - 总 Key 只从环境变量读（Render Secret），绝不写进源码/仓库。
-#  - 每个口子一条记录：out 模型 id -> {base_url, key_env, upstream_model, name, vendor, group_id, list_in, list_out}
-#  - 成本字段（我方付给移动云的结算价，元/百万 token）：cost_in / cost_out / cost_cache_read / cost_cache_write
-#    不配则用移动云 DeepSeek-V4-Flash-0731 官方目录价兜底：in=2, out=8, 缓存命中=0.04, 缓存写=2（按 in）
-#  - 以后移动云多开一个模型，只需在 UPSTREAM_REGISTRY 加一条，转发逻辑不用动。
+#  - 每个口子一条记录：out 模型 id -> spec 或 [spec, spec, ...]（数组=多候选，按序故障转移）
+#  - spec 字段：base_url / key_env / upstream_model / name / vendor / group_id / list_in / list_out
+#  - 成本字段（我方付上游的结算价，元/百万 token）：cost_in / cost_out / cost_cache_read / cost_cache_write
+#    免费 Provider 填 0；移动云不配则用官方目录价兜底：in=2, out=8, 缓存命中=0.04, 缓存写=2
+#  - 多候选时：429/5xx/超时自动切下一家；全挂则回落移动云 → 再回落本地模拟
 #  - 未出现在注册表里的模型，继续走 mock_completion（原型演示），互不影响。
+#  - free-model-router skill 生成的注册表就是数组格式（一个对外模型 → 多个免费 Provider）。
 # 格式（JSON，环境变量 UPSTREAM_REGISTRY）：
 # {"deepseek-v4-flash": {"base_url":"https://moma.cmecloud.cn/v1","key_env":"MOMA_API_KEY",
 #                        "upstream_model":"deepseek-v4-flash-0731","name":"DeepSeek V4 Flash",
@@ -179,11 +181,23 @@ PORT_GUESS = int(os.environ.get("PORT") or "8765")
 
 # ---------------------------------------------------------------- 分组 / 模型种子
 # pct = 本站价 ÷ 官方标价（0.5 即「标价 5 折」）
+def resolve_candidates(spec):
+    """把注册表的 spec（dict 或 list）统一成候选列表。空/无效返回 []。"""
+    if not spec:
+        return []
+    if isinstance(spec, dict):
+        return [spec]
+    if isinstance(spec, list):
+        return [s for s in spec if isinstance(s, dict) and s.get("base_url")]
+    return []
+
+
 GROUP_SEED = [
     ("standard", "标准分组", 0.50, "国产通用大模型 · 标价 5 折", 1),
     ("fast",     "高速分组", 0.35, "编程 / Agent 低延迟线 · 标价 3.5 折", 2),
     ("claude",   "Claude 分组", 0.20, "Claude 系列 · 标价 2 折", 3),
     ("gpt",      "GPT 分组", 0.25, "GPT / o 系列推理 · 标价 2.5 折", 4),
+    ("free",     "免费模型分组", 0.10, "全网免费模型 · 标价 1 折（成本 0）", 0),
 ]
 
 # (id, 显示名, 厂商, 分组, 标价入 ¥/1M, 标价出 ¥/1M, 备注)
@@ -501,17 +515,21 @@ class Store:
                                   list_cache_read,list_cache_write,note) VALUES(?,?,?,?,?,?,?,?,?)""",
                              (mid, name, vendor, gid, lin, lout,
                               round(lin * 0.1, 4), round(lin * 1.25, 4), note))
-        # 上游总闸注册模型自动上架（幂等）：移动云每开一个口子，注册表加一条即可
+        # 上游注册模型自动上架（幂等）：spec 可为 dict 或 [dict,...]（多候选），取第一个做展示
         for mid, spec in UPSTREAM_REGISTRY.items():
-            if not self.one("SELECT id FROM models WHERE id=?", (mid,)):
-                lin = float(spec.get("list_in") or 2.0)
-                lout = float(spec.get("list_out") or 10.0)
-                self.execute("""INSERT INTO models(id,name,vendor,group_id,list_in,list_out,
-                                  list_cache_read,list_cache_write,note) VALUES(?,?,?,?,?,?,?,?,?)""",
-                             (mid, spec.get("name") or mid, spec.get("vendor") or "上游总闸",
-                              spec.get("group_id") or "standard", lin, lout,
-                              round(lin * 0.1, 4), round(lin * 1.25, 4),
-                              "上游总闸真实转发：" + str(spec.get("upstream_model") or mid)))
+            cands = resolve_candidates(spec)
+            if not cands or self.one("SELECT id FROM models WHERE id=?", (mid,)):
+                continue
+            first = cands[0]
+            lin = float(first.get("list_in") or 2.0)
+            lout = float(first.get("list_out") or 10.0)
+            self.execute("""INSERT INTO models(id,name,vendor,group_id,list_in,list_out,
+                              list_cache_read,list_cache_write,note) VALUES(?,?,?,?,?,?,?,?,?)""",
+                         (mid, first.get("name") or mid, first.get("vendor") or "上游总闸",
+                          first.get("group_id") or "standard", lin, lout,
+                          round(lin * 0.1, 4), round(lin * 1.25, 4),
+                          "上游真实转发（%d 候选）：%s" % (len(cands),
+                                                    str(first.get("upstream_model") or mid))))
 
     def next_seq(self):
         with LOCK:
@@ -911,8 +929,9 @@ def upstream_cost(spec, in_tok, out_tok, cache_read=0, cache_write=0):
     """按注册表里的移动云结算单价算我方真实成本（元）。
     spec 可选字段：cost_in / cost_out / cost_cache_read / cost_cache_write（元/百万 token）；
     未配则用移动云 DeepSeek-V4-Flash-0731 官方目录价兜底（in=2, out=8, 缓存命中=0.04）。"""
-    ci = float(spec.get("cost_in", 2.0) or 2.0)
-    co = float(spec.get("cost_out", 8.0) or 8.0)
+    # 注意：0.0 是合法成本（免费上游），不能用 `or` 兜底（0.0 or 2.0 == 2.0 会算错）
+    ci = spec.get("cost_in"); ci = float(ci) if ci is not None else 2.0
+    co = spec.get("cost_out"); co = float(co) if co is not None else 8.0
     ccr = spec.get("cost_cache_read")
     ccr = float(ccr) if ccr is not None else 0.04
     ccw = spec.get("cost_cache_write")
@@ -974,6 +993,28 @@ def upstream_completion(model_id, spec, messages, body):
     if out_tok <= 0:
         out_tok = max(4, len(content) // 2)
     return content, in_tok, out_tok, cache_read, cache_write, usage
+
+
+def upstream_completion_multi(model_id, spec, messages, body):
+    """多候选故障转移：按序尝试每个上游，429/5xx/超时/不可用自动切下一家。
+    返回 (result_tuple, used_spec, attempts)；全失败抛 RuntimeError（含所有尝试的错误）。
+    result_tuple = (reply, in_tok, out_tok, cache_read, cache_write, raw_usage)。"""
+    cands = resolve_candidates(spec)
+    if not cands:
+        raise RuntimeError("no upstream candidates")
+    attempts = []
+    last = None
+    for i, candidate in enumerate(cands):
+        label = str(candidate.get("provider") or candidate.get("name") or ("cand%d" % i))[:24]
+        try:
+            result = upstream_completion(model_id, candidate, messages, body)
+            attempts.append({"provider": label, "ok": True})
+            return result, candidate, attempts
+        except Exception as e:
+            msg = str(e)[:160]
+            attempts.append({"provider": label, "ok": False, "error": msg})
+            last = msg
+    raise RuntimeError("all %d upstreams failed: %s" % (len(cands), last or "unknown"))
 
 
 def check_key(raw, ip=None):
@@ -1072,6 +1113,7 @@ def billing_public(ctx):
             "discount_pct": c["pct"], "list_cost": c["list_cost"],
             "charged": c["charged"], "breakdown": c["breakdown"], "layers": ctx["layers"],
             "via_upstream": bool(ctx.get("via_upstream")),
+            "provider": ctx.get("used_provider"),
             "cache_read": ctx.get("cache_read") or 0, "cache_write": ctx.get("cache_write") or 0}
 
 
@@ -1135,16 +1177,19 @@ def gateway_call(h, body, proto="chat", model_override=None):
         msgs = [{"role": "user", "content": " ".join(parts)}]
     spec = UPSTREAM_REGISTRY.get(model_id)
     up_cost, raw_usage = 0.0, None
+    attempts, used_provider = [], None
     if spec:
-        # 真实上游：用上游返回的真实 token + 缓存命中计费；失败不扣费、记错误日志
+        # 真实上游：多候选故障转移（429/5xx/超时自动切下一家），末尾可放移动云兜底
+        # 用上游返回的真实 token + 缓存命中计费；失败不扣费、记错误日志
         try:
-            reply, in_tok, out_tok, cache_read, cache_write, raw_usage = upstream_completion(
-                model_id, spec, msgs, body)
+            result, used_spec, attempts = upstream_completion_multi(model_id, spec, msgs, body)
+            reply, in_tok, out_tok, cache_read, cache_write, raw_usage = result
+            used_provider = str(used_spec.get("provider") or used_spec.get("name") or "upstream")[:40]
         except Exception as e:
             err = (502, "upstream_error", str(e)[:300])
             record_error(key, model_id, err, rid, now)
             return None, err
-        up_cost = upstream_cost(spec, in_tok, out_tok, cache_read, cache_write)
+        up_cost = upstream_cost(used_spec, in_tok, out_tok, cache_read, cache_write)
     else:
         reply, in_tok, out_tok = mock_completion(model_id, msgs)
         if len(msgs) >= 3:
@@ -1173,13 +1218,16 @@ def gateway_call(h, body, proto="chat", model_override=None):
                 cache_read, cache_write, calc["list_cost"], calc["pct"], calc["charged"],
                 jdump(layers), jdump(calc["breakdown"]), client, dur_ms,
                 stream_flag, rid, payer["id"], member["email"] if member else None,
-                up_cost, 1 if spec else 0, jdump(raw_usage) if raw_usage else None))
+                up_cost, 1 if spec else 0,
+                jdump({"usage": raw_usage, "provider": used_provider, "attempts": attempts})
+                if (raw_usage or attempts) else None))
     return {
         "rid": rid, "now": now, "model": model, "model_id": model_id, "gid": gid,
         "reply": reply, "in_tok": in_tok, "out_tok": out_tok,
         "cache_read": cache_read, "cache_write": cache_write,
         "calc": calc, "layers": layers, "proto": proto, "key": key,
         "via_upstream": bool(spec), "upstream_cost": up_cost, "raw_usage": raw_usage,
+        "used_provider": used_provider, "attempts": attempts,
     }, None
 
 
