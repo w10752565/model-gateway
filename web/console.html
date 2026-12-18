@@ -1566,23 +1566,28 @@ let LOAD_SEQ=0;
 async function loadAll(){
   const seq=++LOAD_SEQ;
   try{
-    const ov=await GW.api('/api/overview').catch(()=>({}));
+    // 单个请求超时兜底：任一接口慢/挂起都不能拖垮整个页面（GW.api 自身也有 12s 超时）
+    const soft=(path,fallback)=>GW.api(path,{timeout:9000}).catch(()=>fallback);
+    // 核心数据先并发拉，任何一个失败都给空值，保证页面一定渲染
+    const [ov,ks,orders,invoices,tk,ci,ib]=await Promise.all([
+      soft('/api/overview',{}), soft('/api/keys',{keys:[]}),
+      soft('/api/orders',{orders:[]}), soft('/api/invoices',{invoices:[]}),
+      soft('/api/tickets',{tickets:[]}), soft('/api/checkin',{checked_today:false,streak:0}),
+      soft('/api/inbox',{messages:[],unread:0}),
+    ]);
     if(ov.error||seq!==LOAD_SEQ)return;
-    const ks=await GW.api('/api/keys').catch(()=>({keys:[]}));
-    const orders=(await GW.api('/api/orders').catch(()=>({orders:[]}))).orders||[];
-    const invoices=(await GW.api('/api/invoices').catch(()=>({invoices:[]}))).invoices||[];
-    const tk=await GW.api('/api/tickets').catch(()=>({tickets:[]}));
     const tickets=tk.tickets||[], cats=tk.categories||[], pris=tk.priorities||[];
-    const ci=await GW.api('/api/checkin').catch(()=>({checked_today:false,streak:0}));
-    const sub=ov.is_sub?{is_sub:true}:await GW.api('/api/sub').catch(()=>({sub_enabled:false,invites:[],members:[]}));
-    const ref=await GW.api('/api/referral').catch(()=>({partner:false,stats:null,payouts:[]}));
-    const ib=await GW.api('/api/inbox').catch(()=>({messages:[],unread:0}));
-    const chU=await GW.api('/api/channel/upstream').catch(()=>({upstreams:[]}));
-    const chR=await GW.api('/api/channel/routing').catch(()=>({routes:[]}));
-    const chP=await GW.api('/api/channel/key-pools').catch(()=>({pools:[]}));
-    const fW=await GW.api('/api/rmb-wallet').catch(()=>({wallet:{balance:0,frozen:0}}));
-    const fR=await GW.api('/api/receivables').catch(()=>({receivables:[]}));
-    const fG=await GW.api('/api/credit-grants').catch(()=>({granted:[],received:[]}));
+    // 次要数据并发拉，失败不影响核心渲染
+    const [sub,ref,chU,chR,chP,fW,fR,fG]=await Promise.all([
+      ov.is_sub?Promise.resolve({is_sub:true}):soft('/api/sub',{sub_enabled:false,invites:[],members:[]}),
+      soft('/api/referral',{partner:false,stats:null,payouts:[]}),
+      soft('/api/channel/upstream',{upstreams:[]}),
+      soft('/api/channel/routing',{routes:[]}),
+      soft('/api/channel/key-pools',{pools:[]}),
+      soft('/api/rmb-wallet',{wallet:{balance:0,frozen:0}}),
+      soft('/api/receivables',{receivables:[]}),
+      soft('/api/credit-grants',{granted:[],received:[]}),
+    ]);
     if(seq!==LOAD_SEQ)return;
     OV=ov; KEYS=ks.keys||[]; ORDERS=orders; INVOICES=invoices;
     INBOX=ib.messages||[]; IB_UNREAD=ib.unread||0;
@@ -1591,7 +1596,8 @@ async function loadAll(){
     TICKETS=tickets; TICKET_CATS=cats; TICKET_PRIS=pris;
     CHECKIN=ci; SUB=sub; REF=ref;
     renderOverview(); renderKeys(); renderBilling(); renderSub(); renderReferral(); renderTickets(); renderInbox(); renderChannel(); renderFinance(); renderAccount();
-    await loadDaily(); await loadLogs();
+    // 用量图/日志后台加载，不阻塞核心页面渲染
+    Promise.all([loadDaily(), loadLogs()]).catch(()=>{});
   }catch(e){console.error(e);}
 }
 renderUser(); refreshMe(); loadAll();
