@@ -87,12 +87,15 @@ ADMIN_TOKEN = os.environ.get("BACKUP_TOKEN", "gw-backup-2026-claw")
 # 设计：移动云 MoMA = 唯一总出口。注册表把「对外模型 id」映射到「上游总闸」。
 #  - 总 Key 只从环境变量读（Render Secret），绝不写进源码/仓库。
 #  - 每个口子一条记录：out 模型 id -> {base_url, key_env, upstream_model, name, vendor, group_id, list_in, list_out}
+#  - 成本字段（我方付给移动云的结算价，元/百万 token）：cost_in / cost_out / cost_cache_read / cost_cache_write
+#    不配则用移动云 DeepSeek-V4-Flash-0731 官方目录价兜底：in=2, out=8, 缓存命中=0.04, 缓存写=2（按 in）
 #  - 以后移动云多开一个模型，只需在 UPSTREAM_REGISTRY 加一条，转发逻辑不用动。
 #  - 未出现在注册表里的模型，继续走 mock_completion（原型演示），互不影响。
 # 格式（JSON，环境变量 UPSTREAM_REGISTRY）：
 # {"deepseek-v4-flash": {"base_url":"https://moma.cmecloud.cn/v1","key_env":"MOMA_API_KEY",
 #                        "upstream_model":"deepseek-v4-flash-0731","name":"DeepSeek V4 Flash",
-#                        "vendor":"移动云 MoMA","group_id":"standard","list_in":2.0,"list_out":10.0}}
+#                        "vendor":"移动云 MoMA","group_id":"standard","list_in":2.0,"list_out":10.0,
+#                        "cost_in":2.0,"cost_out":8.0,"cost_cache_read":0.04,"cost_cache_write":2.0}}
 def _load_upstream_registry():
     raw = os.environ.get("UPSTREAM_REGISTRY", "").strip()
     if not raw:
@@ -246,7 +249,8 @@ SCHEMA = [
          key_id TEXT, group_id TEXT, cache_read INTEGER DEFAULT 0, cache_write INTEGER DEFAULT 0,
          list_cost REAL, discount REAL, charged REAL, layers TEXT, breakdown TEXT,
          client TEXT, dur_ms INTEGER, stream INTEGER DEFAULT 0, request_id TEXT, err TEXT,
-         payer_id TEXT, member_email TEXT)""",
+         payer_id TEXT, member_email TEXT,
+         upstream_cost REAL DEFAULT 0, via_upstream INTEGER DEFAULT 0, upstream_usage TEXT)""",
     """CREATE TABLE IF NOT EXISTS tickets (
          id TEXT PRIMARY KEY, user_id TEXT NOT NULL, title TEXT,
          status TEXT, created TEXT, category TEXT, priority TEXT,
@@ -387,6 +391,9 @@ MIGRATIONS = {
         ("err", "TEXT"),
         ("payer_id", "TEXT"),
         ("member_email", "TEXT"),
+        ("upstream_cost", "REAL DEFAULT 0"),
+        ("via_upstream", "INTEGER DEFAULT 0"),
+        ("upstream_usage", "TEXT"),
     ],
 }
 
@@ -869,10 +876,55 @@ def mock_completion(model_id, messages):
     return reply, in_tok, out_tok
 
 
+def _cache_tokens_from_usage(usage):
+    """从上游 usage 里取缓存读/写 token，兼容 OpenAI / Anthropic / 移动云常见命名。
+    返回 (cache_read, cache_write)。"""
+    cr = cw = 0
+    ptd = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
+    itd = usage.get("input_tokens_details") or {}
+    for obj in (ptd, itd, usage):
+        if cr:
+            break
+        for k in ("cached_tokens", "cache_read_tokens", "cache_read_input_tokens",
+                  "prompt_cache_hit_tokens", "cache_hit_tokens"):
+            v = obj.get(k)
+            if v:
+                try:
+                    cr = int(v); break
+                except Exception:
+                    pass
+    for obj in (ptd, itd, usage):
+        if cw:
+            break
+        for k in ("cache_creation_tokens", "cache_write_tokens", "cache_creation_input_tokens",
+                  "prompt_cache_write_tokens", "cache_write_input_tokens"):
+            v = obj.get(k)
+            if v:
+                try:
+                    cw = int(v); break
+                except Exception:
+                    pass
+    return cr, cw
+
+
+def upstream_cost(spec, in_tok, out_tok, cache_read=0, cache_write=0):
+    """按注册表里的移动云结算单价算我方真实成本（元）。
+    spec 可选字段：cost_in / cost_out / cost_cache_read / cost_cache_write（元/百万 token）；
+    未配则用移动云 DeepSeek-V4-Flash-0731 官方目录价兜底（in=2, out=8, 缓存命中=0.04）。"""
+    ci = float(spec.get("cost_in", 2.0) or 2.0)
+    co = float(spec.get("cost_out", 8.0) or 8.0)
+    ccr = spec.get("cost_cache_read")
+    ccr = float(ccr) if ccr is not None else 0.04
+    ccw = spec.get("cost_cache_write")
+    ccw = float(ccw) if ccw is not None else ci
+    fresh = max(0, in_tok - cache_read)
+    return round((fresh * ci + cache_read * ccr + cache_write * ccw + out_tok * co) / 1e6, 8)
+
+
 def upstream_completion(model_id, spec, messages, body):
     """转发到上游总闸（移动云 MoMA，OpenAI 兼容 /v1/chat/completions）。
-    返回 (reply, in_tok, out_tok)；失败抛 RuntimeError，由 gateway_call 转标准错误。
-    总闸 Key 只从 spec.key_env 环境变量读，不落库不进源码。"""
+    返回 (reply, in_tok, out_tok, cache_read, cache_write, raw_usage)。
+    失败抛 RuntimeError，由 gateway_call 转标准错误。总闸 Key 只从环境变量读。"""
     key = upstream_key(spec)
     if not key:
         raise RuntimeError("upstream key not configured (env: %s)" % (spec.get("key_env") or "?"))
@@ -912,15 +964,16 @@ def upstream_completion(model_id, spec, messages, body):
         if reasoning:
             content = content + "\n\n[思考过程]\n" + str(reasoning)
         usage = j.get("usage") or {}
-        in_tok = int(usage.get("prompt_tokens") or 0)
-        out_tok = int(usage.get("completion_tokens") or 0)
+        in_tok = int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0)
+        out_tok = int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+        cache_read, cache_write = _cache_tokens_from_usage(usage)
     except Exception as e:
         raise RuntimeError("upstream bad response: %s | %s" % (e, raw[:200]))
     if in_tok <= 0:
         in_tok = max(8, sum(len(str(m.get("content") or "")) for m in (messages or [])) // 2)
     if out_tok <= 0:
         out_tok = max(4, len(content) // 2)
-    return content, in_tok, out_tok
+    return content, in_tok, out_tok, cache_read, cache_write, usage
 
 
 def check_key(raw, ip=None):
@@ -1017,7 +1070,9 @@ def billing_public(ctx):
     return {"request_id": ctx["rid"], "protocol": ctx["proto"],
             "group": ctx["gid"], "group_name": ctx["model"].get("group_name"),
             "discount_pct": c["pct"], "list_cost": c["list_cost"],
-            "charged": c["charged"], "breakdown": c["breakdown"], "layers": ctx["layers"]}
+            "charged": c["charged"], "breakdown": c["breakdown"], "layers": ctx["layers"],
+            "via_upstream": bool(ctx.get("via_upstream")),
+            "cache_read": ctx.get("cache_read") or 0, "cache_write": ctx.get("cache_write") or 0}
 
 
 def gateway_call(h, body, proto="chat", model_override=None):
@@ -1079,15 +1134,17 @@ def gateway_call(h, body, proto="chat", model_override=None):
                 parts.append(str(part.get("text") or ""))
         msgs = [{"role": "user", "content": " ".join(parts)}]
     spec = UPSTREAM_REGISTRY.get(model_id)
+    up_cost, raw_usage = 0.0, None
     if spec:
-        # 真实上游：失败不扣费、记错误日志，返回标准错误
+        # 真实上游：用上游返回的真实 token + 缓存命中计费；失败不扣费、记错误日志
         try:
-            reply, in_tok, out_tok = upstream_completion(model_id, spec, msgs, body)
+            reply, in_tok, out_tok, cache_read, cache_write, raw_usage = upstream_completion(
+                model_id, spec, msgs, body)
         except Exception as e:
             err = (502, "upstream_error", str(e)[:300])
             record_error(key, model_id, err, rid, now)
             return None, err
-        cache_read, cache_write = 0, 0
+        up_cost = upstream_cost(spec, in_tok, out_tok, cache_read, cache_write)
     else:
         reply, in_tok, out_tok = mock_completion(model_id, msgs)
         if len(msgs) >= 3:
@@ -1108,19 +1165,21 @@ def gateway_call(h, body, proto="chat", model_override=None):
     stream_flag = 1 if body.get("stream") else 0
     DB.execute("""INSERT INTO usage(id,ts,user_id,key_tail,model,in_tok,out_tok,cost,ok,
                   key_id,group_id,cache_read,cache_write,list_cost,discount,charged,
-                  layers,breakdown,client,dur_ms,stream,request_id,err,payer_id,member_email)
-                  VALUES(?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?,?)""",
+                  layers,breakdown,client,dur_ms,stream,request_id,err,payer_id,member_email,
+                  upstream_cost,via_upstream,upstream_usage)
+                  VALUES(?,?,?,?,?,?,?,?,1,?,?,?,?,?,?,?,?,?,?,?,?,?,'',?,?,?,?,?)""",
                (uuid.uuid4().hex, now, key["user_id"], key["tail"], model_id,
                 in_tok, out_tok, calc["charged"], key["id"], gid,
                 cache_read, cache_write, calc["list_cost"], calc["pct"], calc["charged"],
                 jdump(layers), jdump(calc["breakdown"]), client, dur_ms,
-                stream_flag, rid, payer["id"], member["email"] if member else None))
+                stream_flag, rid, payer["id"], member["email"] if member else None,
+                up_cost, 1 if spec else 0, jdump(raw_usage) if raw_usage else None))
     return {
         "rid": rid, "now": now, "model": model, "model_id": model_id, "gid": gid,
         "reply": reply, "in_tok": in_tok, "out_tok": out_tok,
         "cache_read": cache_read, "cache_write": cache_write,
         "calc": calc, "layers": layers, "proto": proto, "key": key,
-        "via_upstream": bool(spec),
+        "via_upstream": bool(spec), "upstream_cost": up_cost, "raw_usage": raw_usage,
     }, None
 
 
@@ -2072,9 +2131,7 @@ class Handler(BaseHTTPRequestHandler):
                 "usage": {"prompt_tokens": in_tok, "completion_tokens": out_tok,
                           "total_tokens": in_tok + out_tok,
                           "prompt_tokens_details": {"cached_tokens": cache_read}},
-                "_billing": {"request_id": rid, "group": gid, "group_name": model.get("group_name"),
-                             "discount_pct": calc["pct"], "list_cost": calc["list_cost"],
-                             "charged": calc["charged"], "breakdown": calc["breakdown"], "layers": layers},
+                "_billing": billing_public(ctx),
                 "_notice": ("上游总闸真实转发 | " if ctx.get("via_upstream") else "本地模拟响应·未连接真实模型 | ")
                            + "本次实扣 ¥%.6f（标价 ¥%.6f × 分组折扣 %.0f%%）"
                            % (calc["charged"], calc["list_cost"], calc["pct"] * 100),
