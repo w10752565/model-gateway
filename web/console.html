@@ -1614,41 +1614,57 @@ async function loadAll(attempt){
     // 让用户「重新登录后 Key/余额消失」。null = 本次没拿到，保留上一次的有效值。
     const soft=(path,fallback)=>GW.api(path,{timeout:15000}).catch(()=>null);
     const val=(r,fb)=>r==null?fb:r;
-    const [ov,ks,orders,invoices,tk,ci,ib]=await Promise.all([
-      soft('/api/overview'), soft('/api/keys'),
-      soft('/api/orders'), soft('/api/invoices'),
-      soft('/api/tickets'), soft('/api/checkin'), soft('/api/inbox'),
+    // Render 免费层是单实例：15 个接口一起并发会互相拖慢导致集体超时。
+    // 第一批只拉 3 个核心，拿到就立刻渲染；其余分两批后台补。
+    const [me,ks,ov]=await Promise.all([
+      soft('/api/auth/me'), soft('/api/keys'), soft('/api/overview'),
     ]);
     if(seq!==LOAD_SEQ)return;
-    // 核心数据失败：绝不写空。有旧值就保留；没有旧值就重试最多3次，仍失败显示重试按钮。
-    if(ov==null||ov.error||ks==null){
+    // 核心数据失败：绝不写空。有旧值保留；没有旧值重试最多3次。
+    if(ks==null || (ov==null&&me==null)){
       console.warn('loadAll: 核心接口失败，attempt='+attempt);
-      if(attempt<2 && !OV){ setTimeout(()=>loadAll(attempt+1), (attempt+1)*1500); return; }
+      if(attempt<2 && !OV){ setTimeout(()=>loadAll(attempt+1), (attempt+1)*2000); return; }
       if(!OV) setLoadStatus('error','数据加载失败（服务端可能正在唤醒）。请点重试。');
       return;
     }
+    // overview 慢就先用 auth/me 的余额兜底，保证钱包/Key 先显示
+    if(ov==null||ov.error){
+      ov={balance:(me&&me.user&&me.user.balance)||0, plans:[], groups:[], models:[],
+          deduct_order:(me&&me.user&&me.user.deduct_order)||'benefits_first', _partial:true};
+    }
     setLoadStatus('ok');
-    const tickets=val(tk,{tickets:[]}), cats=val(tk,{}).categories||[], pris=val(tk,{}).priorities||[];
-    const [sub,ref,chU,chR,chP,fW,fR,fG]=await Promise.all([
-      ov.is_sub?Promise.resolve({is_sub:true}):soft('/api/sub'),
-      soft('/api/referral'), soft('/api/channel/upstream'), soft('/api/channel/routing'),
-      soft('/api/channel/key-pools'), soft('/api/rmb-wallet'), soft('/api/receivables'),
-      soft('/api/credit-grants'),
-    ]);
-    if(seq!==LOAD_SEQ)return;
+    // ★ 核心数据到手立刻写全局并渲染：钱包/Key 先显示，不等次要接口
     OV=ov; KEYS=ks.keys||[];
-    if(orders!=null)ORDERS=orders.orders||[];
-    if(invoices!=null)INVOICES=invoices.invoices||[];
-    if(ib!=null){INBOX=ib.messages||[]; IB_UNREAD=ib.unread||0;}
-    if(chU!=null||chR!=null||chP!=null)
-      CH={upstreams:val(chU,{upstreams:[]}).upstreams||[],routes:val(chR,{routes:[]}).routes||[],pools:val(chP,{pools:[]}).pools||[]};
-    if(fW!=null||fR!=null||fG!=null)
-      FIN={wallet:val(fW,{wallet:{}}).wallet||{balance:0,frozen:0},receivables:val(fR,{receivables:[]}).receivables||[],granted:val(fG,{granted:[]}).granted||[]};
-    if(tk!=null){TICKETS=tickets.tickets||[]; TICKET_CATS=cats; TICKET_PRIS=pris;}
-    if(ci!=null)CHECKIN=ci;
-    if(sub!=null)SUB=sub;
-    if(ref!=null)REF=ref;
-    renderOverview(); renderKeys(); renderBilling(); renderSub(); renderReferral(); renderTickets(); renderInbox(); renderChannel(); renderFinance(); renderAccount();
+    renderOverview(); renderKeys(); renderBilling();
+    // 次要数据分批后台补（每批≤4个，避免打满 Render 单实例），不影响已显示的核心数据
+    (async()=>{
+      const [orders,invoices,tk,ci,ib]=await Promise.all([
+        soft('/api/orders'), soft('/api/invoices'), soft('/api/tickets'),
+        soft('/api/checkin'), soft('/api/inbox'),
+      ]);
+      if(seq!==LOAD_SEQ)return;
+      if(orders!=null)ORDERS=orders.orders||[];
+      if(invoices!=null)INVOICES=invoices.invoices||[];
+      if(tk!=null){TICKETS=tk.tickets||[]; TICKET_CATS=tk.categories||[]; TICKET_PRIS=tk.priorities||[];}
+      if(ci!=null)CHECKIN=ci;
+      if(ib!=null){INBOX=ib.messages||[]; IB_UNREAD=ib.unread||0;}
+      const [sub,ref,fW,fR,fG]=await Promise.all([
+        ov.is_sub?Promise.resolve({is_sub:true}):soft('/api/sub'), soft('/api/referral'),
+        soft('/api/rmb-wallet'), soft('/api/receivables'), soft('/api/credit-grants'),
+      ]);
+      if(seq!==LOAD_SEQ)return;
+      if(sub!=null)SUB=sub; if(ref!=null)REF=ref;
+      if(fW!=null||fR!=null||fG!=null)
+        FIN={wallet:val(fW,{wallet:{}}).wallet||{balance:0,frozen:0},receivables:val(fR,{receivables:[]}).receivables||[],granted:val(fG,{granted:[]}).granted||[]};
+      const [chU,chR,chP]=await Promise.all([
+        soft('/api/channel/upstream'), soft('/api/channel/routing'), soft('/api/channel/key-pools'),
+      ]);
+      if(seq!==LOAD_SEQ)return;
+      if(chU!=null||chR!=null||chP!=null)
+        CH={upstreams:val(chU,{upstreams:[]}).upstreams||[],routes:val(chR,{routes:[]}).routes||[],pools:val(chP,{pools:[]}).pools||[]};
+      renderSub(); renderReferral(); renderTickets(); renderInbox(); renderChannel(); renderFinance(); renderAccount();
+    })().catch(e=>console.error('次要数据加载失败',e));
+    // 用量图/日志最后单独加载
     Promise.all([loadDaily(), loadLogs()]).catch(()=>{});
   }catch(e){console.error(e);}
 }
