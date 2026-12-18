@@ -788,7 +788,10 @@ function go(p){
   document.getElementById('p-'+p).classList.add('show');
   document.querySelectorAll('#menu a').forEach(a=>a.classList.toggle('active',a.dataset.p===p));
   document.getElementById('pageTitle').textContent=TITLES[p];
-  loadAll();
+  // 只在数据还没加载过时拉全量；切页直接用内存里的数据渲染，避免每次切页都
+  // 重新请求 15 个接口——一旦某个请求慢/失败就会把已显示的数据冲成空。
+  if(!OV || Object.keys(OV).length===0){ loadAll(); }
+  else { renderOverview(); renderKeys(); renderBilling(); renderSub(); renderReferral(); renderTickets(); renderInbox(); renderChannel(); renderFinance(); renderAccount(); }
   if(p==='enterprise'||p==='ops')loadOps();
 }
 document.querySelectorAll('#menu a').forEach(a=>a.onclick=()=>go(a.dataset.p));
@@ -1566,37 +1569,39 @@ let LOAD_SEQ=0;
 async function loadAll(){
   const seq=++LOAD_SEQ;
   try{
-    // 单个请求超时兜底：任一接口慢/挂起都不能拖垮整个页面（GW.api 自身也有 12s 超时）
-    const soft=(path,fallback)=>GW.api(path,{timeout:9000}).catch(()=>fallback);
-    // 核心数据先并发拉，任何一个失败都给空值，保证页面一定渲染
+    // 关键：失败返回 null（不是空对象！）。空对象会覆盖已加载好的数据，
+    // 让用户「重新登录后 Key/余额消失」。null = 本次没拿到，保留上一次的有效值。
+    const soft=(path,fallback)=>GW.api(path,{timeout:9000}).catch(()=>null);
+    const val=(r,fb)=>r==null?fb:r;
     const [ov,ks,orders,invoices,tk,ci,ib]=await Promise.all([
-      soft('/api/overview',{}), soft('/api/keys',{keys:[]}),
-      soft('/api/orders',{orders:[]}), soft('/api/invoices',{invoices:[]}),
-      soft('/api/tickets',{tickets:[]}), soft('/api/checkin',{checked_today:false,streak:0}),
-      soft('/api/inbox',{messages:[],unread:0}),
-    ]);
-    if(ov.error||seq!==LOAD_SEQ)return;
-    const tickets=tk.tickets||[], cats=tk.categories||[], pris=tk.priorities||[];
-    // 次要数据并发拉，失败不影响核心渲染
-    const [sub,ref,chU,chR,chP,fW,fR,fG]=await Promise.all([
-      ov.is_sub?Promise.resolve({is_sub:true}):soft('/api/sub',{sub_enabled:false,invites:[],members:[]}),
-      soft('/api/referral',{partner:false,stats:null,payouts:[]}),
-      soft('/api/channel/upstream',{upstreams:[]}),
-      soft('/api/channel/routing',{routes:[]}),
-      soft('/api/channel/key-pools',{pools:[]}),
-      soft('/api/rmb-wallet',{wallet:{balance:0,frozen:0}}),
-      soft('/api/receivables',{receivables:[]}),
-      soft('/api/credit-grants',{granted:[],received:[]}),
+      soft('/api/overview'), soft('/api/keys'),
+      soft('/api/orders'), soft('/api/invoices'),
+      soft('/api/tickets'), soft('/api/checkin'), soft('/api/inbox'),
     ]);
     if(seq!==LOAD_SEQ)return;
-    OV=ov; KEYS=ks.keys||[]; ORDERS=orders; INVOICES=invoices;
-    INBOX=ib.messages||[]; IB_UNREAD=ib.unread||0;
-    CH={upstreams:chU.upstreams||[],routes:chR.routes||[],pools:chP.pools||[]};
-    FIN={wallet:fW.wallet||{balance:0,frozen:0},receivables:fR.receivables||[],granted:fG.granted||[]};
-    TICKETS=tickets; TICKET_CATS=cats; TICKET_PRIS=pris;
-    CHECKIN=ci; SUB=sub; REF=ref;
+    // 核心数据失败就整轮放弃保留旧值，绝不写空
+    if(ov==null||ov.error||ks==null){ console.warn('loadAll: 核心接口失败，保留上次数据'); return; }
+    const tickets=val(tk,{tickets:[]}), cats=val(tk,{}).categories||[], pris=val(tk,{}).priorities||[];
+    const [sub,ref,chU,chR,chP,fW,fR,fG]=await Promise.all([
+      ov.is_sub?Promise.resolve({is_sub:true}):soft('/api/sub'),
+      soft('/api/referral'), soft('/api/channel/upstream'), soft('/api/channel/routing'),
+      soft('/api/channel/key-pools'), soft('/api/rmb-wallet'), soft('/api/receivables'),
+      soft('/api/credit-grants'),
+    ]);
+    if(seq!==LOAD_SEQ)return;
+    OV=ov; KEYS=ks.keys||[];
+    if(orders!=null)ORDERS=orders.orders||[];
+    if(invoices!=null)INVOICES=invoices.invoices||[];
+    if(ib!=null){INBOX=ib.messages||[]; IB_UNREAD=ib.unread||0;}
+    if(chU!=null||chR!=null||chP!=null)
+      CH={upstreams:val(chU,{upstreams:[]}).upstreams||[],routes:val(chR,{routes:[]}).routes||[],pools:val(chP,{pools:[]}).pools||[]};
+    if(fW!=null||fR!=null||fG!=null)
+      FIN={wallet:val(fW,{wallet:{}}).wallet||{balance:0,frozen:0},receivables:val(fR,{receivables:[]}).receivables||[],granted:val(fG,{granted:[]}).granted||[]};
+    if(tk!=null){TICKETS=tickets.tickets||[]; TICKET_CATS=cats; TICKET_PRIS=pris;}
+    if(ci!=null)CHECKIN=ci;
+    if(sub!=null)SUB=sub;
+    if(ref!=null)REF=ref;
     renderOverview(); renderKeys(); renderBilling(); renderSub(); renderReferral(); renderTickets(); renderInbox(); renderChannel(); renderFinance(); renderAccount();
-    // 用量图/日志后台加载，不阻塞核心页面渲染
     Promise.all([loadDaily(), loadLogs()]).catch(()=>{});
   }catch(e){console.error(e);}
 }
