@@ -117,6 +117,31 @@ def upstream_key(spec):
 
 UPSTREAM_REGISTRY = _load_upstream_registry()
 
+# 内置补充上游：让新模型 id 直接出现在 Harness 的可选列表里并能真实调用。
+# 只在没有同名注册项时补充，不覆盖环境变量里的配置；Key 仍只从 MOMA_API_KEY 读。
+def _builtin_upstreams():
+    return {
+        "deepseek-v4.1-flash-1017": {
+            "base_url": "https://moma.cmecloud.cn/v1", "key_env": "MOMA_API_KEY",
+            "upstream_model": "deepseek-v4.1-flash-1017", "name": "DeepSeek V4.1 Flash 1017",
+            "vendor": "移动云 MoMA", "group_id": "standard",
+            "list_in": 2.0, "list_out": 8.0,
+            "cost_in": 2.0, "cost_out": 8.0, "cost_cache_read": 0.04, "cost_cache_write": 2.0,
+            "provider": "移动云 MoMA",
+        },
+        "deepseek-v4.1-flash": {
+            "base_url": "https://moma.cmecloud.cn/v1", "key_env": "MOMA_API_KEY",
+            "upstream_model": "deepseek-v4.1-flash", "name": "DeepSeek V4.1 Flash",
+            "vendor": "移动云 MoMA", "group_id": "standard",
+            "list_in": 2.0, "list_out": 8.0,
+            "cost_in": 2.0, "cost_out": 8.0, "cost_cache_read": 0.04, "cost_cache_write": 2.0,
+            "provider": "移动云 MoMA",
+        },
+    }
+
+for _mid, _spec in _builtin_upstreams().items():
+    UPSTREAM_REGISTRY.setdefault(_mid, _spec)
+
 # 上游模型别名：对外 id/注册表 id -> 实际发给上游的 model 参数。
 # 用途：换上游模型版本时只改这里（或环境变量 UPSTREAM_MODEL_ALIAS，JSON），不动注册表/密钥。
 # 默认把旧的 0731 换成 DeepSeek-V4.1-Flash-1017（企业版，2026-12-18 辉哥确认已订购）。
