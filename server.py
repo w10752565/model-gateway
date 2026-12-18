@@ -117,6 +117,30 @@ def upstream_key(spec):
 
 UPSTREAM_REGISTRY = _load_upstream_registry()
 
+# 上游模型别名：对外 id/注册表 id -> 实际发给上游的 model 参数。
+# 用途：换上游模型版本时只改这里（或环境变量 UPSTREAM_MODEL_ALIAS，JSON），不动注册表/密钥。
+# 默认把旧的 0731 换成 DeepSeek-V4.1-Flash-1017（企业版，2026-12-18 辉哥确认已订购）。
+def _load_model_alias():
+    base = {"deepseek-v4-flash-0731": "deepseek-v4.1-flash-1017"}
+    raw = os.environ.get("UPSTREAM_MODEL_ALIAS", "").strip()
+    if raw:
+        try:
+            extra = json.loads(raw)
+            if isinstance(extra, dict):
+                base.update(extra)
+        except Exception:
+            pass
+    return base
+
+UPSTREAM_MODEL_ALIAS = _load_model_alias()
+
+
+def upstream_model_id(spec, model_id):
+    """实际发给上游的 model 名：先查 alias（注册表声明的 upstream_model），再查对外 id。"""
+    declared = str(spec.get("upstream_model") or model_id or "")
+    return UPSTREAM_MODEL_ALIAS.get(declared, UPSTREAM_MODEL_ALIAS.get(model_id, declared))
+
+
 # ================= P4 定价页配置（REA 从 heyroute.ai 逆向抓取，2026-12-17）==================
 PRICING_GROUPS = [
     {"id": 'codex', "name": 'Codex-Pro20x', "pct": 0.045, "desc": '快速响应、不限流 GPT 系列', "endpoints": '/v1/chat/completions · /v1/responses', "models": [
@@ -950,7 +974,7 @@ def upstream_completion(model_id, spec, messages, body):
     base = (spec.get("base_url") or "").rstrip("/")
     if not base.startswith("http"):
         raise RuntimeError("upstream base_url invalid")
-    umodel = spec.get("upstream_model") or model_id
+    umodel = upstream_model_id(spec, model_id)
     url = base + "/chat/completions"
     payload = {"model": umodel, "messages": messages, "stream": False}
     for k in ("temperature", "top_p", "max_tokens", "presence_penalty", "frequency_penalty", "stop"):
