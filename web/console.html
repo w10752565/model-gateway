@@ -796,7 +796,7 @@ async function refreshMe(){
 }
 async function logout(){
   try{await GW.api('/api/auth/logout',{method:'POST',body:'{}'});}catch(e){}
-  localStorage.removeItem('gw_token');localStorage.removeItem('gw_user');
+  localStorage.removeItem('gw_token');localStorage.removeItem('gw_user');localStorage.removeItem('gw_cache');
   location.href='/login';
 }
 
@@ -1605,10 +1605,27 @@ function setLoadStatus(state,msg){
   el.style.color=state==='loading'?'var(--muted-foreground)':'var(--status-warning)';
   el.innerHTML=(state==='loading'?'⏳ ':'⚠ ')+msg+(state==='error'?' <button class="btn btn-sm" style="margin-left:8px" onclick="loadAll()">重试</button>':'');
 }
+// 刷新瞬间先用上次缓存渲染，避免「刷新后空几秒像丢数据」
+function restoreCache(){
+  try{
+    const c=JSON.parse(localStorage.getItem('gw_cache')||'null');
+    if(c&&c.ov&&c.keys){
+      OV=c.ov; KEYS=c.keys||[];
+      if(c.orders)ORDERS=c.orders; if(c.invoices)INVOICES=c.invoices;
+      if(c.plans_only)return true;
+      renderOverview(); renderKeys(); renderBilling();
+      return true;
+    }
+  }catch(e){}
+  return false;
+}
+function saveCache(){
+  try{localStorage.setItem('gw_cache',JSON.stringify({ov:OV,keys:KEYS,orders:ORDERS,invoices:INVOICES,ts:Date.now()}));}catch(e){}
+}
 async function loadAll(attempt){
   attempt=attempt||0;
   const seq=++LOAD_SEQ;
-  if(attempt===0)setLoadStatus('loading','正在加载账户数据…');
+  if(attempt===0){ restoreCache(); setLoadStatus('loading','正在更新账户数据…'); }
   try{
     // 关键：失败返回 null（不是空对象！）。空对象会覆盖已加载好的数据，
     // 让用户「重新登录后 Key/余额消失」。null = 本次没拿到，保留上一次的有效值。
@@ -1635,7 +1652,7 @@ async function loadAll(attempt){
     setLoadStatus('ok');
     // ★ 核心数据到手立刻写全局并渲染：钱包/Key 先显示，不等次要接口
     OV=ov; KEYS=ks.keys||[];
-    renderOverview(); renderKeys(); renderBilling();
+    renderOverview(); renderKeys(); renderBilling(); saveCache();
     // 次要数据分批后台补（每批≤4个，避免打满 Render 单实例），不影响已显示的核心数据
     (async()=>{
       const [orders,invoices,tk,ci,ib]=await Promise.all([
