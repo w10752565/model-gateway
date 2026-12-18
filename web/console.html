@@ -23,13 +23,19 @@
     background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff;
     display:flex;align-items:center;justify-content:center;font-size:15px}
   .menu{padding:4px 10px 14px;flex:1;overflow-y:auto}
-  .mgroup{margin-bottom:12px}
-  .mgroup-t{font-size:11.5px;color:var(--dim);padding:8px 12px 4px;font-weight:600;letter-spacing:.5px}
-  .menu a{display:flex;align-items:center;gap:10px;padding:9px 12px;border-radius:9px;
-    color:var(--sub);cursor:pointer;margin:2px 0;font-weight:500;font-size:13.5px}
+  .mgroup{margin-bottom:6px}
+  .mgroup-t{font-size:11.5px;color:var(--dim);padding:9px 12px 4px;font-weight:600;letter-spacing:.5px}
+  .mgroup-t.toggle{cursor:pointer;display:flex;align-items:center;justify-content:space-between;user-select:none}
+  .mgroup-t.toggle:hover{color:var(--ink)}
+  .mgroup-t .chev{font-size:14px;transition:transform .15s;display:inline-block}
+  .mgroup-t.collapsed .chev{transform:rotate(-90deg)}
+  .menu a{display:flex;align-items:center;gap:11px;padding:8px 12px;border-radius:8px;
+    color:var(--sub);cursor:pointer;margin:1px 0;font-weight:500;font-size:13.5px}
   .menu a:hover{background:var(--card2);color:var(--ink)}
   .menu a.active{background:#eceff3;color:var(--ink);font-weight:700}
-  .menu .ic{width:18px;text-align:center;font-size:14px}
+  .menu .ic{width:18px;height:18px;display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
+  .menu .ic svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  .brand .dot svg{display:block}
   .side-foot{padding:14px 14px;border-top:1px solid var(--line);color:var(--dim);font-size:12px}
   .right{flex:1;min-width:0;display:flex;flex-direction:column}
   .topbar{height:56px;background:var(--bg2);border-bottom:1px solid var(--line);
@@ -226,39 +232,50 @@
 <body>
 <div class="app">
   <aside class="side">
-    <div class="brand"><span class="dot">⚡</span><span>模型网关</span></div>
+    <div class="brand"><span class="dot">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/></svg>
+    </span><span>模型网关</span></div>
     <div class="menu" id="menu">
       <div class="mgroup">
-        <div class="mgroup-t">数据看板</div>
-        <a data-p="overview" class="active"><span class="ic">📊</span><span>数据看板</span></a>
+        <a data-p="overview" class="active"><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg></span><span>数据看板</span></a>
       </div>
       <div class="mgroup">
-        <div class="mgroup-t">开发者</div>
-        <a data-p="keys"><span class="ic">🔑</span><span>API Key</span></a>
-        <a data-p="logs"><span class="ic">🧾</span><span>使用日志</span></a>
-        <a data-p="usage"><span class="ic">📈</span><span>API 用量</span></a>
+        <div class="mgroup-t toggle" onclick="toggleGroup(this)">开发者 <span class="chev">⌄</span></div>
+        <div class="mgroup-items">
+          <a data-p="keys"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="M10.8 12.2L21 2m-7 7l3 3m0-6l3 3"/></svg></span><span>API Key</span></a>
+          <a data-p="logs"><span class="ic"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/></svg></span><span>使用日志</span></a>
+          <a data-p="usage"><span class="ic"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="M7 15l4-5 3 3 5-7"/></svg></span><span>API 用量</span></a>
+        </div>
       </div>
       <div class="mgroup">
-        <div class="mgroup-t">钱包</div>
-        <a data-p="billing"><span class="ic">👛</span><span>钱包总览</span></a>
-        <a data-p="finance"><span class="ic">💰</span><span>资金与授信</span></a>
+        <div class="mgroup-t toggle" onclick="toggleGroup(this)">钱包 <span class="chev">⌄</span></div>
+        <div class="mgroup-items">
+          <a data-p="billing"><span class="ic"><svg viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="15" rx="2"/><path d="M2 10h20M16 15h2"/></svg></span><span>钱包总览</span></a>
+          <a data-p="shop"><span class="ic"><svg viewBox="0 0 24 24"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><path d="M3 6h18M16 10a4 4 0 0 1-8 0"/></svg></span><span>购买服务</span></a>
+          <a data-p="bills"><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 2v20l3-2 3 2 3-2 3 2 3-2V2l-3 2-3-2-3 2-3-2-3 2z"/><path d="M8 8h8M8 12h8"/></svg></span><span>账单记录</span></a>
+        </div>
       </div>
       <div class="mgroup">
-        <div class="mgroup-t">团队与营销</div>
-        <a data-p="sub"><span class="ic">👥</span><span>子账户</span></a>
-        <a data-p="referral"><span class="ic">📣</span><span>渠道推广</span></a>
-        <a data-p="channel"><span class="ic">🔀</span><span>渠道与上游</span></a>
+        <a data-p="referral"><span class="ic"><svg viewBox="0 0 24 24"><path d="M3 11l18-8-8 18-2-8-8-2z"/></svg></span><span>营销</span></a>
       </div>
       <div class="mgroup">
-        <div class="mgroup-t">帮助与支持</div>
-        <a data-p="tickets"><span class="ic">🎫</span><span>消息与支持</span></a>
-        <a data-p="inbox"><span class="ic">📬</span><span>站内消息</span></a>
-        <a data-p="models"><span class="ic">🧩</span><span>模型与接入</span></a>
+        <div class="mgroup-t toggle" onclick="toggleGroup(this)">帮助与支持 <span class="chev">⌄</span></div>
+        <div class="mgroup-items">
+          <a data-p="tickets"><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 4h16v12H8l-4 4z"/><path d="M8 9h8M8 12h5"/></svg></span><span>消息与支持</span></a>
+          <a data-p="docs"><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg></span><span>帮助文档</span></a>
+        </div>
       </div>
       <div class="mgroup">
-        <div class="mgroup-t">企业与运营</div>
-        <a data-p="enterprise"><span class="ic">🏢</span><span>企业版</span></a>
-        <a data-p="ops"><span class="ic">📈</span><span>运营中心</span></a>
+        <div class="mgroup-t toggle collapsed" onclick="toggleGroup(this)">更多 <span class="chev">⌄</span></div>
+        <div class="mgroup-items" style="display:none">
+          <a data-p="sub"><span class="ic"><svg viewBox="0 0 24 24"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/></svg></span><span>子账户</span></a>
+          <a data-p="inbox"><span class="ic"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 13h5l2 3h6l2-3h5"/></svg></span><span>站内消息</span></a>
+          <a data-p="channel"><span class="ic"><svg viewBox="0 0 24 24"><path d="M4 12h16M12 4v16"/><circle cx="12" cy="12" r="9"/></svg></span><span>渠道与上游</span></a>
+          <a data-p="finance"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 2v20M17 6H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg></span><span>资金与授信</span></a>
+          <a data-p="models"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M12 12l9-5M12 12v10M12 12L3 7"/></svg></span><span>模型与接入</span></a>
+          <a data-p="enterprise"><span class="ic"><svg viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M9 7h1M14 7h1M9 12h1M14 12h1M9 17h6"/></svg></span><span>企业版</span></a>
+          <a data-p="ops"><span class="ic"><svg viewBox="0 0 24 24"><path d="M3 3v18h18"/><circle cx="9" cy="12" r="2"/><circle cx="16" cy="8" r="2"/><circle cx="18" cy="16" r="2"/></svg></span><span>运营中心</span></a>
+        </div>
       </div>
     </div>
     <div class="side-foot acct" id="acctBox">
@@ -403,20 +420,15 @@
         <div class="card"><div class="lbl">钱包余额</div><div class="val c" id="b-bal">¥0</div></div>
         <div class="card" style="grid-column:span 3"><div class="lbl">当前生效的卡 / 券</div><div id="b-plans" style="margin-top:8px"></div></div>
       </div>
-      <div class="panel"><h3>我的卡 / 券 <span class="sub">体验券 → 月卡 → 7天卡 → 钱包（顺序可在下方切换）</span></h3>
+      <div class="panel"><h3>我的卡 / 券 <span class="sub">体验券 → 月卡 → 7天卡 → 钱包</span></h3>
         <div class="plan-grid" id="planCards"></div>
       </div>
-      <div class="panel" id="topupPanel"><h3>充值（微信 / 支付宝扫码）</h3>
-        <div class="prod-grid" id="prodGrid"></div>
-        <div class="row2" style="margin-top:16px;max-width:560px">
-          <div class="field" style="margin:0"><label>支付方式</label><select id="payMethod"></select></div>
-          <div class="field" style="margin:0"><label>扣费顺序</label>
-            <select id="deductOrder" onchange="saveDeductOrder()">
-              <option value="benefits_first">权益优先（券 → 月卡 → 7天卡 → 钱包）</option>
-              <option value="wallet_first">钱包优先（钱包 → 券 → 月卡 → 7天卡）</option>
-            </select></div>
-        </div>
-        <p class="dim" style="margin:12px 0 0">月卡每天 0 点（北京时间）重置当日额度、不结转；7天卡整池有效期内不限日额度；体验券仅标准分组可用且最先扣。</p>
+      <div class="panel"><h3>扣费顺序</h3>
+        <div class="row2" style="max-width:560px"><div class="field" style="margin:0">
+          <select id="deductOrder" onchange="saveDeductOrder()">
+            <option value="benefits_first">权益优先（券 → 月卡 → 7天卡 → 钱包）</option>
+            <option value="wallet_first">钱包优先（钱包 → 券 → 月卡 → 7天卡）</option>
+          </select></div></div>
       </div>
       <div class="panel" id="redeemPanel"><h3>兑换码 <span class="sub">兑换后即时到账：钱包 / 体验券 / 7天卡 / 月卡</span></h3>
         <div style="display:flex;gap:10px;max-width:520px">
@@ -424,6 +436,21 @@
           <button class="btn btn-primary" onclick="doRedeem()">兑换</button>
         </div>
       </div>
+    </div>
+
+    <!-- 购买服务 -->
+    <div class="page" id="p-shop">
+      <div class="panel" id="topupPanel"><h3>购买服务 <span class="sub">微信 / 支付宝扫码付款</span></h3>
+        <div class="prod-grid" id="prodGrid"></div>
+        <div class="row2" style="margin-top:16px;max-width:560px">
+          <div class="field" style="margin:0"><label>支付方式</label><select id="payMethod"></select></div>
+        </div>
+        <p class="dim" style="margin:12px 0 0">月卡每天 0 点（北京时间）重置当日额度、不结转；7天卡整池有效期内不限日额度；体验券仅标准分组可用且最先扣。</p>
+      </div>
+    </div>
+
+    <!-- 账单记录 -->
+    <div class="page" id="p-bills">
       <div class="panel"><h3>订单历史 <span class="sub">已支付订单可申请开票</span></h3>
         <table><thead><tr><th>订单号</th><th>商品</th><th>实付</th><th>到账额度</th><th>支付方式</th><th>时间</th><th>状态</th><th>发票</th></tr></thead>
         <tbody id="orderBody"></tbody></table>
@@ -431,6 +458,14 @@
       <div class="panel"><h3>发票记录</h3>
         <table><thead><tr><th>票据号</th><th>抬头</th><th>税号</th><th>金额</th><th>接收邮箱</th><th>开具时间</th><th>操作</th></tr></thead>
         <tbody id="invoiceBody"></tbody></table>
+      </div>
+    </div>
+
+    <!-- 帮助文档 -->
+    <div class="page" id="p-docs">
+      <div class="panel"><h3>帮助文档</h3>
+        <p class="sub">快速开始、API 参考、客户端接入、计费说明与故障排查。</p>
+        <p style="margin-top:16px"><a class="btn btn-primary" href="/docs" target="_blank">打开帮助文档 →</a></p>
       </div>
     </div>
 
@@ -729,7 +764,7 @@
 <script>
 // ---- 登录态守卫
 if(!GW.token()){location.href='/login';}
-const TITLES={overview:'数据看板',keys:'API Key',usage:'API 用量',logs:'使用日志',billing:'钱包总览',finance:'资金与授信',sub:'子账户',referral:'渠道推广',channel:'渠道与上游',tickets:'消息与支持',inbox:'站内消息',models:'模型与接入',enterprise:'企业版',ops:'运营中心',account:'账户设置'};
+const TITLES={overview:'数据看板',keys:'API Key',usage:'API 用量',logs:'使用日志',billing:'钱包总览',shop:'购买服务',bills:'账单记录',docs:'帮助文档',finance:'资金与授信',sub:'子账户',referral:'营销',channel:'渠道与上游',tickets:'消息与支持',inbox:'站内消息',models:'模型与接入',enterprise:'企业版',ops:'运营中心',account:'账户设置'};
 const KIND_NAMES={monthly:'月卡',weekly:'7天卡',voucher:'体验券'};
 let OV={},KEYS=[],DAILY={days:[],keys:[]},LOGS=[],ORDERS=[],INVOICES=[],TICKETS=[],TICKET_CATS=[],TICKET_PRIS=[],TICKET_CUR=null;
 let SUB={sub_enabled:false,invites:[],members:[]},REF={partner:false,stats:null,payouts:[]},CHECKIN={checked_today:false,streak:0};
@@ -800,6 +835,12 @@ async function logout(){
   location.href='/login';
 }
 
+function toggleGroup(el){
+  const items=el.nextElementSibling;
+  if(!items||!items.classList.contains('mgroup-items'))return;
+  const collapsed=el.classList.toggle('collapsed');
+  items.style.display=collapsed?'none':'';
+}
 function go(p){
   document.querySelectorAll('.page').forEach(x=>x.classList.remove('show'));
   document.getElementById('p-'+p).classList.add('show');
