@@ -158,7 +158,7 @@ async function doLogin(){
   setMsg('登录中…','');
   const {ok,data}=await post('/api/auth/login',{email,password});
   if(!ok){setMsg(data.error?.message||'登录失败','err');return;}
-  localStorage.setItem('gw_token',data.token);
+  localStorage.removeItem('gw_cache');localStorage.setItem('gw_token',data.token);
   if(data.user)localStorage.setItem('gw_user',JSON.stringify(data.user));
   setMsg('成功，正在进入控制台…','ok');location.href='/console';
 }
@@ -184,7 +184,7 @@ async function doRegister(){
   else if(REF) payload.ref=REF;
   const {ok,data}=await post('/api/auth/register',payload);
   if(!ok){setMsg(data.error?.message||'注册失败','err');return;}
-  localStorage.setItem('gw_token',data.token);
+  localStorage.removeItem('gw_cache');localStorage.setItem('gw_token',data.token);
   if(data.user)localStorage.setItem('gw_user',JSON.stringify(data.user));
   setMsg('成功，正在进入控制台…','ok');location.href='/console';
 }
