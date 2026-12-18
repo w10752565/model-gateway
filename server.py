@@ -890,6 +890,23 @@ def send(h, code, body, ctype="application/json; charset=utf-8"):
     h.wfile.write(body)
 
 
+def sse_chunks(ctx):
+    """把 ctx 的模拟回复构造成标准 OpenAI SSE 流（含 finish_reason 与 [DONE]）。
+    /v1/chat/completions 的 stream=true 与 /v1/stream/chat/completions 共用。"""
+    reply, rid, mid = ctx["reply"], ctx["rid"], ctx["model_id"]
+    chunks = [reply[i:i+12] for i in range(0, len(reply), 12)] or [""]
+    lines = []
+    for i, piece in enumerate(chunks):
+        delta = {"role": "assistant", "content": piece} if i == 0 else {"content": piece}
+        obj = {"id": "chatcmpl-" + rid[-12:], "object": "chat.completion.chunk",
+               "created": int(ctx["now"]), "model": mid,
+               "choices": [{"index": 0, "delta": delta,
+                            "finish_reason": "stop" if i == len(chunks) - 1 else None}]}
+        lines.append("data: " + json.dumps(obj, ensure_ascii=False) + "\n\n")
+    lines.append("data: [DONE]\n\n")
+    return "".join(lines)
+
+
 def send_err(h, err, rid=None):
     http_code, code, msg = err
     rid = rid or getattr(h, "_rid", "")
@@ -1933,6 +1950,9 @@ class Handler(BaseHTTPRequestHandler):
                 ctx, err = gateway_call(self, body, "chat")
                 if err:
                     return send_err(self, err)
+                # stream=true 必须返回标准 OpenAI SSE，否则客户端报 Stream ended without finish_reason
+                if body.get("stream"):
+                    return send(self, 200, sse_chunks(ctx), "text/event-stream; charset=utf-8")
                 rid, now, model, model_id, gid = ctx["rid"], ctx["now"], ctx["model"], ctx["model_id"], ctx["gid"]
                 reply, in_tok, out_tok = ctx["reply"], ctx["in_tok"], ctx["out_tok"]
                 calc, layers, cache_read = ctx["calc"], ctx["layers"], ctx["cache_read"]
@@ -2061,18 +2081,7 @@ class Handler(BaseHTTPRequestHandler):
                 ctx, err = gateway_call(self, body, "stream")
                 if err:
                     return send_err(self, err)
-            reply, rid, mid = ctx["reply"], ctx["rid"], ctx["model_id"]
-            chunks = [reply[i:i+12] for i in range(0, len(reply), 12)] or [""]
-            lines = []
-            for i, piece in enumerate(chunks):
-                delta = {"role": "assistant", "content": piece} if i == 0 else {"content": piece}
-                obj = {"id": "chatcmpl-" + rid[-12:], "object": "chat.completion.chunk",
-                       "created": int(ctx["now"]), "model": mid,
-                       "choices": [{"index": 0, "delta": delta,
-                                    "finish_reason": "stop" if i == len(chunks) - 1 else None}]}
-                lines.append("data: " + json.dumps(obj, ensure_ascii=False) + "\n\n")
-            lines.append("data: [DONE]\n\n")
-            return send(self, 200, "".join(lines), "text/event-stream; charset=utf-8")
+            return send(self, 200, sse_chunks(ctx), "text/event-stream; charset=utf-8")
 
         # ---------------- 管理员：批量生成兑换码（X-Admin-Token = BACKUP_TOKEN）
         if path == "/api/admin/redeem/gen":
