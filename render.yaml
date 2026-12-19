@@ -13,6 +13,15 @@ services:
     envVars:
       - key: RENDER
         value: "1"             # 触发 server.py 绑定 0.0.0.0
+      - key: PRODUCTION
+        value: "1"             # N4：Render 必须显式启用生产模式
       - key: PYTHONUNBUFFERED
         value: "1"
+    # 以下生产必需密钥不在本文件写值，须在 Render 控制台环境变量面板手工配置（值不落源码/仓库/日志）：
+    #   DATABASE_URL       Neon Postgres 连接串
+    #   ADMIN_TOKEN        管理员核销凭据（独立强随机）
+    #   BACKUP_TOKEN       备份导出凭据（独立强随机，与 ADMIN_TOKEN 不同）
+    #   UPSTREAM_REGISTRY  已配置上游注册表（JSON，Key 只从环境变量引用的 *_API_KEY 读）
+    #   PLATFORM_BUDGET / MAX_CHARGE_PER_REQ / MAX_TOKENS_PER_REQ  按商业决策定值
+    # 缺失任一必需项时 server.py 启动即失败（fail-closed）。
     healthCheckPath: /health

@@ -208,7 +208,7 @@ https://model-gateway.onrender.com
   - 等级按「有效付费用户数」（被推荐人至少 1 笔已支付订单）：L1 推广员 10%（0 起）/ L2 金牌推广 15%（≥3）/ L3 城市合伙人 20%（≥10）
   - 每笔被推荐人已支付订单按推荐人当下等级记佣金（`commissions` 表 + `commission_balance/total_commission`）
   - 佣金可「转余额」（即时入钱包）或「申请提现」（最低 ¥1，生成 `payouts` 待处理单）
-- **兑换码**：管理员 `POST /api/admin/redeem/gen`（请求头 `X-Admin-Token: $BACKUP_TOKEN`，默认 `gw-backup-2026-claw`）批量生成；kind = `wallet` / `voucher` / `weekly` / `monthly`，可设 `value / days / daily / scope_group / max_uses / expires_days / count`；用户侧 `POST /api/redeem` 兑换（错误码 `REDEEM_INVALID / REDEEM_EXPIRED / REDEEM_USED / REDEEM_DUPLICATE`），日志 tab 新增「兑换」
+- **兑换码**：管理员 `POST /api/admin/redeem/gen`（请求头 `X-Admin-Token: $ADMIN_TOKEN`，凭据只从环境变量读、无默认值）批量生成；kind = `wallet` / `voucher` / `weekly` / `monthly`，可设 `value / days / daily / scope_group / max_uses / expires_days / count`；用户侧 `POST /api/redeem` 兑换（错误码 `REDEEM_INVALID / REDEEM_EXPIRED / REDEEM_USED / REDEEM_DUPLICATE`），日志 tab 新增「兑换」
 - **每日签到**：`POST /api/checkin` 每日一次（北京时间自然日），基础 ¥0.10，连续第 7 天（及每满 7 天）额外 ¥0.50；断签重置；记录 `checkins` 表
 - **工单升级**：分类（配额、计费与退款 / API 与模型调用 / Key 与账户 / 子账户与团队 / 推广与佣金 / 其他）+ 优先级（普通/高/紧急）+ 正文；线程消息 `ticket_messages`（user / system）；每一步（提交、回复、结案）发邮件通知（`mailer.send_text`，未配授权码则记演示备注 `email_sent=0`）；一键结案后不可再回复（`TICKET_CLOSED`）
 - 控制台：新增「子账户」「推广分佣」页；充值页加兑换码面板；总览加签到按钮与子账户提示条；工单页重做（分类/优先级/摘要/线程弹窗/回复/结案）；日志加「兑换」tab；登录页支持 `?invite=` / `?ref=` 自动切注册并归因
@@ -245,3 +245,71 @@ https://model-gateway.onrender.com
 - 自测：新增 test_p3~test_p7，八套合计 **PASS 361 / FAIL 0**；本地真实浏览器逐页点击新模块 + 6 个公开页均渲染正常。
 - 外部依赖（真模型/真支付/OAuth）按辉哥定的策略做 adapter 留位、默认 mock，未接真实凭证。
 
+### 部署记录（2026-12-17）
+- GitHub 最新 commit `e580cd61`，Render 已部署成功（Build succeeded）；线上 `/health` = `mode: postgres`。
+- 线上端到端验收：`/pricing` `/docs` `/speedtest` `/privacy-policy` 均 200；控制台 `finance/channel/enterprise/ops` 四页浏览器点击正常；`/v1/responses`、`/v1/messages` 线上真实扣费成功（Postgres 模式）。
+- 注意：GitHub 网页上传会把 `web/` 拍平，本次用「web 目录上传 + 网页编辑器按路径修正」保证 `web/console.html`/`login.html`/`index.html` 与新增 6 页都在正确子目录，已逐个核验内容。
+
+---
+
+## 十二、免费模型路由出口（2026-12-18）
+
+- **Skill**：`~/.workbuddy/skills/free-model-router/`（SKILL.md + scripts/free_router.py，纯标准库）。四个子命令：`providers`（列 Provider/所需环境变量）、`discover`（拉实时 /v1/models 筛免费模型，无 Key 用内置白名单）、`registry`（生成多候选 UPSTREAM_REGISTRY，默认末尾追加移动云兜底，`--no-fallback` 关闭）、`health`（逐个测活）。
+- **内置 8 家免费 Provider**：OpenRouter :free / Gemini Flash / Groq / 智谱 GLM / 硅基流动 / 魔搭 / NVIDIA NIM / Cloudflare Workers AI。Key 全走环境变量占位，脚本不写死。
+- **网关改动**：`resolve_candidates()` 兼容 spec 为 dict 或 list；`upstream_completion_multi()` 按序尝试，429/5xx/超时自动切下一家，全挂回落移动云→本地模拟；新增 `free` 分组（pct=0.1）；免费成本 0 修正（`0.0 or 2.0` 的坑）。
+- **真 bug 修复**：`upstream_cost()` 里 `spec.get("cost_in",2.0) or 2.0` 把合法成本 0.0 当假值 → 免费上游被算成付费价；改成显式 `is not None` 判断。
+- **自测**：新增 `test_free_router.py` 17 项；十套合计 **PASS 401 / FAIL 0**。同步修正 test_p0p1/test_dash 里写死的分组数（4→5）。
+- **线上**：commit `8787d0db`，Render 部署成功；线上 free 分组已种入，老移动云链路正常。
+- **待用户提供 Key**：目前只有智谱 Key（且已无免费模型，空白名单），其余 7 家需用户注册拿 Key 后填环境变量，Skill 的 registry 才能真跑免费路由。
+
+---
+
+## 十三、移动云上游切换到 V4.1-Flash-1017 企业版（2026-12-18）
+
+- 新增**上游模型别名层** `UPSTREAM_MODEL_ALIAS`（可用环境变量 `UPSTREAM_MODEL_ALIAS` JSON 覆盖）：默认把 `deepseek-v4-flash-0731` → `deepseek-v4.1-flash-1017`。`upstream_completion()` 转发时用 `upstream_model_id()` 替换，注册表/密钥/对外模型 id 全不动。
+- 好处：以后换上游版本只改一个别名（或环境变量），不用改注册表、不用碰密钥。
+- 1017 企业版价格与 0731 相同（入2/出8/缓存0.04，闲时1/4/0.02）；忙闲时段：工作日 9-12/14-18 高峰，其余闲时。
+- 自测 `test_model_alias.py` 4 项；十套全量 405 项 PASS。GitHub `64f34cde`，Render 部署成功。
+- 线上实测：HTTP 200，回复带 `[思考过程]`、`usage.completion_tokens_details.reasoning_tokens=20`（V4.1 推理特征），扣费 ¥0.000137、成本 ¥0.000234，与官方价吻合。确认 1017 已生效。
+
+---
+
+## 十四、1017 作为独立模型上架（Harness 可选，2026-12-18）
+
+- 辉哥真实诉求：在 Harness 客户端的模型下拉里能**直接选到 `deepseek-v4.1-flash-1017`**；旧的 0731 选了没输出、不能用。
+- 之前只加了内部别名（对外还是 0731），Harness 看不到新名字 → 这次把 1017 作为**独立模型上架**：
+  - `server.py` 新增 `_builtin_upstreams()` 内置注册项（`deepseek-v4.1-flash-1017` 和 `deepseek-v4.1-flash`），复用 MOMA_API_KEY，不依赖环境变量注册表、不覆盖已有配置。
+  - seed 自动上架到 models 表（standard 组，标价 2/8），`/v1/models` 对外可见。
+  - `upstream_model_id()` 保证 1017 转发用自己（不被 0731 的别名误伤）；0731 仍别名到 1017，兼容老 Harness。
+- 测试 `test_model_visible.py` 7 项；十二套全量 **PASS 412 / FAIL 0**。GitHub `931057e2`，Render 部署成功。
+- 线上实测：`/v1/models` 7 个模型含 1017 与 4.1-flash；用 1017 调用 HTTP 200、回复带 `[思考过程]`、扣费 ¥0.000097。
+- 注意：1017 企业版有 max_tokens 限制时回复可能先出思考过程、content 为空——Harness 若设了很小 max_tokens 会看到空正文，属正常，调大即可。
+
+
+---
+
+## 十五、生产安全配置（P0 整改，2026-12-18）
+
+> 以下为**本地待审分支**改动，**未部署生产**。上线严格按 `P0整改报告_20261218.md` 第五节清单执行。
+
+### 生产开关与启动强校验
+- Render 必须显式设 `PRODUCTION=1`（`render.yaml` 已加）；云端未设置则启动失败。
+- 生产必需环境变量（**值只在 Render 面板配置，不写源码/仓库/日志/报告**）：`DATABASE_URL`、`ADMIN_TOKEN`、`BACKUP_TOKEN`、`UPSTREAM_REGISTRY`。缺任一启动失败。
+- `PRODUCTION` 与 `ALLOW_MOCK_BILLING` 不得同时开启；生产禁止 mock 回答或把 mock 当真实调用计费。
+- 生产注册不发可用于付费上游的额度；未配置能力返回 503 不扣费。
+
+### 核销与账本
+- 充值只建待核订单（`pending`），零余额变化/零开票/零佣金；管理员 `POST /api/admin/order/verify`（`X-Admin-Token: $ADMIN_TOKEN`）核对收款流水后入账。
+- 原子 CAS：仅当订单从 `pending` 翻到 `paid` 且影响 1 行才入账，并发重复核销只成功一次。
+- 账本分流：普通钱包订单入 `users.balance`；人民币钱包订单入 `rmb_wallet.balance`，互不混淆。
+- 每次核销写 `verify_audits`：订单号、操作人 `operator`、交易凭据引用 `payment_ref`、金额、时间。
+
+### 备份（凭据只走请求头）
+- `backup_db.py` 在线备份从环境变量读 `BACKUP_TOKEN`，通过 `X-Backup-Token` 请求头调用 `/api/backup/export`；**URL 不再带 token**，源码无默认值。
+- 服务端 `/api/backup/export` 只认 `X-Backup-Token` 头，旧 `?token=` 查询参数一律 401；`BACKUP_TOKEN` 未配置则 503。
+- `ADMIN_TOKEN` 与 `BACKUP_TOKEN` 是两个独立凭据，不得相同、均无默认值。
+- 定时任务 `install_backup_task.bat` 运行前检查 `BACKUP_TOKEN` 环境变量存在（值不写入脚本/任务/日志）。
+
+### 测试
+- 生产配置/核销/预留/能力分离/备份凭据见 `test_p0_hardening.py`、`test_p0_verify.py`、`test_p0_atomic.py`、`test_p0_startup.py`。
+- 全部使用隔离 SQLite + 本地桩，未连生产库、未调真实付费上游。

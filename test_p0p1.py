@@ -105,6 +105,13 @@ def start_server(tmp, port):
     shutil.copytree(os.path.join(ROOT, "web"), os.path.join(tmp, "web"))
     env = dict(os.environ)
     env["PORT"] = str(port)
+    # P0-4：原型测试显式开启 mock 计费内核验证（本地金额，不碰真实上游/资金）
+    env["ALLOW_MOCK_BILLING"] = "1"
+    # P0-2：测试用独立凭据（生产无默认值；测试显式注入）
+    env["ADMIN_TOKEN"] = "test-admin-token"
+    env["BACKUP_TOKEN"] = "test-backup-token"
+    # N6：测试进程内会注册多个账号，放宽账号类限流（限流本身由 test_p0_captcha.py 专项验证）
+    env.update({"RL_REGISTER": "1000", "RL_LOGIN": "1000", "RL_FORGOT": "1000", "RL_RESET": "1000"})
     env.pop("DATABASE_URL", None)
     env.pop("RENDER", None)
     env.pop("IS_RENDER", None)
@@ -132,6 +139,19 @@ def call_chat(cl, key, model, content="a" * 100, extra_headers=None, extra_body=
     if extra_body:
         body.update(extra_body)
     return cl.post("/v1/chat/completions", body, key=key, headers=extra_headers)
+
+
+ADMIN_HEADERS = {"X-Admin-Token": "test-admin-token"}
+
+def pay_order(cl, tok, product, amount=None, method="alipay"):
+    """P0-1：充值→建待核订单→管理员核销到账（替代旧的即时到账演示）。"""
+    body = {"product": product, "method": method}
+    if amount is not None:
+        body["amount"] = amount
+    st, js, _ = cl.post("/api/topup", body, token=tok)
+    if st != 200:
+        return st, js
+    return cl.post("/api/admin/order/verify", {"order_id": js["order"]["id"]}, headers=ADMIN_HEADERS)
 
 
 def main():
@@ -167,7 +187,7 @@ def main():
         check({"charged", "breakdown", "layers", "request_id"} <= cols_u, "旧库 usage 自动补列")
         groups = db_rows(db, "SELECT * FROM groups ORDER BY sort")
         models = db_rows(db, "SELECT * FROM models")
-        check(len(groups) == 4 and len(models) == 12, "分组 4 个 / 模型 12 个已种入", (len(groups), len(models)))
+        check(len(groups) == 5 and len(models) == 14, "分组 5 个(含free) / 模型 14 个已种入(含1017/4.1)", (len(groups), len(models)))
 
         print("== 2. 注册 / 登录 / 目录 / 双价 ==")
         st, js, _ = cl.post("/api/auth/register", {"email": "a@test.com", "password": "pass123", "password2": "pass123"})
@@ -177,8 +197,8 @@ def main():
         uid_a = js["user"]["id"]
         st, js, _ = cl.get("/api/overview", token=tok_a)
         ov = js
-        check(st == 200 and len(ov["models"]) == 12, "overview 返回 12 模型")
-        check(ov["groups"][0]["pct"] == 0.5, "标准分组 pct=0.5")
+        check(st == 200 and len(ov["models"]) == 14, "overview 返回 14 模型")
+        check(next(g["pct"] for g in ov["groups"] if g["id"]=="standard") == 0.5, "标准分组 pct=0.5")
         ds = next(m for m in ov["models"] if m["id"] == "deepseek-chat")
         check(abs(ds["price_in"] - 1.0) < 1e-9 and abs(ds["price_out"] - 4.0) < 1e-9 and ds["list_in"] == 2.0,
               "deepseek-chat 标价 2/8 → 本站价 1/4")
@@ -189,7 +209,7 @@ def main():
               "注册送 ¥8 体验券")
         # 公开 overview（落地页）
         st, js, _ = cl.get("/api/overview")
-        check(st == 200 and len(js.get("models", [])) == 12, "未登录 overview 返回公开价目（落地页可用）")
+        check(st == 200 and len(js.get("models", [])) == 14, "未登录 overview 返回公开价目（落地页可用）")
         # 未登录受保护接口仍 401
         st, js, _ = cl.get("/api/keys")
         check(st == 401, "未登录 /api/keys → 401")
@@ -204,7 +224,8 @@ def main():
         check(krow["group_id"] == "standard" and krow["status"] == "active", "Key 默认标准分组·生效")
         st, js, _ = cl.get("/v1/models", key=k_a)
         check(st == 200 and sorted(m["id"] for m in js["data"]) == sorted(
-            ["deepseek-chat", "glm-4-plus", "qwen-plus", "moonshot-v1-8k"]), "标准 Key 的 /v1/models 只列标准分组 4 个")
+            ["deepseek-chat", "glm-4-plus", "qwen-plus", "moonshot-v1-8k",
+             "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash"]), "标准 Key 的 /v1/models 列标准分组 6 个(含1017)")
 
         print("== 4. 分项计费（单轮写缓存 × 分组折扣） ==")
         content = "a" * 100
@@ -306,9 +327,13 @@ def main():
         st, js, _ = cl.post("/api/key/create", {"name": "k-cap", "quota": 0.000001}, token=tok_a)
         k_cap = js["key"]
         st, js, _ = call_chat(cl, k_cap, "deepseek-chat", "x")
-        check(st == 200, "封顶 Key 首次调用放行（调用前已用 0 < 封顶）")
-        st, js, _ = call_chat(cl, k_cap, "deepseek-chat", "x")
-        check(st == 402 and js["error"]["code"] == "api_key_quota_exhausted", "封顶用尽 → 402 api_key_quota_exhausted")
+        check(st == 402 and js["error"]["code"] == "api_key_quota_exhausted",
+              "P0-3 预留：封顶小于最大费用 → 首次即 402，零上游调用", (st, js.get("error")))
+        # 额度充足的 Key 正常放行
+        st, js, _ = cl.post("/api/key/create", {"name": "k-cap2", "quota": 1.0}, token=tok_a)
+        k_cap2 = js["key"]
+        st, js, _ = call_chat(cl, k_cap2, "deepseek-chat", "x")
+        check(st == 200, "封顶充足 Key 放行")
         # 限流 20/min（用新建 key 快速打 21 次，成功调用会扣券余额——用小额 prompt）
         st, js, _ = cl.post("/api/key/create", {"name": "k-rl"}, token=tok_a)
         k_rl = js["key"]
@@ -324,16 +349,17 @@ def main():
         tok_b = js["token"]; uid_b = js["user"]["id"]
         st, js, _ = cl.post("/api/key/create", {"name": "kb"}, token=tok_b)
         k_b = js["key"]
-        st, js, _ = cl.post("/api/topup", {"product": "monthly_basic", "method": "alipay"}, token=tok_b)
-        check(st == 200 and js["order"]["pay"] == 99.0 and js["order"]["credit"] == 150.0, "买月卡·标准 ¥99 → 到账 150")
-        st, js, _ = cl.post("/api/topup", {"product": "weekly", "method": "wechat"}, token=tok_b)
-        check(st == 200 and js["order"]["id"].startswith("ORD"), "买7天卡 ¥39 → 到账 60")
+        st, js, _ = pay_order(cl, tok_b, "monthly_basic")
+        check(st == 200 and js.get("already_verified") is not None, "买月卡·标准 ¥99 → 核销到账")
+        st, js, _ = pay_order(cl, tok_b, "weekly", method="wechat")
+        check(st == 200, "买7天卡 ¥39 → 核销到账")
         # 准备：体验券清零，月卡/7天卡各留 0.0001（月卡当日额度够），钱包 88
         db_exec(db, "UPDATE plans SET remaining=0 WHERE user_id=? AND kind='voucher'", (uid_b,))
         db_exec(db, "UPDATE plans SET remaining=0.0001, daily_used=0 WHERE user_id=? AND kind='monthly'", (uid_b,))
         db_exec(db, "UPDATE plans SET remaining=0.0001 WHERE user_id=? AND kind='weekly'", (uid_b,))
-        st, js, _ = call_chat(cl, k_b, "deepseek-chat", "a" * 200000)
-        check(st == 200, "大额调用跨多层扣款成功")
+        # N2 硬边界：输入 token 上限 32000（按 2 字符/token 估算），60000 字符≈30000 token 合法
+        st, js, _ = call_chat(cl, k_b, "deepseek-chat", "a" * 60000)
+        check(st == 200, "大额调用跨多层扣款成功", (st, js.get("error")))
         bill = js["_billing"]; L = bill["layers"]
         check([x["layer"] for x in L] == ["monthly", "weekly", "wallet"], "拆扣顺序：月卡 → 7天卡 → 钱包", [x["layer"] for x in L])
         check(abs(L[0]["amount"] - 0.0001) < 1e-9 and abs(L[1]["amount"] - 0.0001) < 1e-9,
@@ -348,13 +374,13 @@ def main():
         tok_c = js["token"]; uid_c = js["user"]["id"]
         st, js, _ = cl.post("/api/key/create", {"name": "kc"}, token=tok_c)
         k_c = js["key"]
-        cl.post("/api/topup", {"product": "monthly_basic", "method": "alipay"}, token=tok_c)
+        pay_order(cl, tok_c, "monthly_basic")
         db_exec(db, "UPDATE plans SET remaining=0 WHERE user_id=? AND kind='voucher'", (uid_c,))
         from datetime import datetime, timedelta, timezone
         today_cst = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
         db_exec(db, "UPDATE plans SET daily_used=4.9999, daily_date=? WHERE user_id=? AND kind='monthly'",
                 (today_cst, uid_c))
-        st, js, _ = call_chat(cl, k_c, "deepseek-chat", "a" * 200000)
+        st, js, _ = call_chat(cl, k_c, "deepseek-chat", "a" * 60000)
         bill = js["_billing"]; L = bill["layers"]
         check(st == 200 and L[0]["layer"] == "monthly" and abs(L[0]["amount"] - 0.0001) < 1e-9,
               "月卡只按当日剩余额度 0.0001 扣", L)
@@ -366,7 +392,7 @@ def main():
         tok_d = js["token"]; uid_d = js["user"]["id"]
         st, js, _ = cl.post("/api/key/create", {"name": "kd"}, token=tok_d)
         k_d = js["key"]
-        cl.post("/api/topup", {"product": "weekly", "method": "alipay"}, token=tok_d)
+        pay_order(cl, tok_d, "weekly")
         db_exec(db, "UPDATE plans SET remaining=0 WHERE user_id=? AND kind='voucher'", (uid_d,))
         st, js, _ = cl.post("/api/settings", {"deduct_order": "wallet_first"}, token=tok_d)
         check(st == 200 and js["deduct_order"] == "wallet_first", "切换为钱包优先")
@@ -386,10 +412,21 @@ def main():
         _, me0, _ = cl.get("/api/auth/me", token=tok_a)
         bal0 = me0["user"]["balance"]
         st, js, _ = cl.post("/api/topup", {"product": "wallet", "amount": 100, "method": "alipay"}, token=tok_a)
-        check(st == 200 and js["order"]["credit"] == 100.0, "钱包充值 ¥100 成功（模拟）")
+        check(st == 200 and js["order"]["credit"] == 100.0 and js["status"] == "pending", "钱包充值 ¥100 → 待核订单（未入账）")
         oid = js["order"]["id"]
+        st, me_mid, _ = cl.get("/api/auth/me", token=tok_a)
+        check(abs(me_mid["user"]["balance"] - bal0) < 1e-6, "待核订单零余额变化", (bal0, me_mid["user"]["balance"]))
+        st, inv_pending, _ = cl.post("/api/invoice", {"order_id": oid, "title": "待核测试"}, token=tok_a)
+        check(st == 409 and inv_pending["error"]["code"] == "ORDER_NOT_PAID", "待核订单不能开票 → 409")
+        # 管理员核销后才入账
+        st, vr, _ = cl.post("/api/admin/order/verify", {"order_id": oid}, headers=ADMIN_HEADERS)
+        check(st == 200 and vr.get("already_verified") is False, "管理员核销待核订单成功")
         st, js, _ = cl.get("/api/auth/me", token=tok_a)
-        check(abs(js["user"]["balance"] - (bal0 + 100.0)) < 1e-6, "充值后钱包 = 原余额 + 100", (bal0, js["user"]["balance"]))
+        check(abs(js["user"]["balance"] - (bal0 + 100.0)) < 1e-6, "核销后钱包 = 原余额 + 100", (bal0, js["user"]["balance"]))
+        # 幂等：重复核销不重复入账
+        cl.post("/api/admin/order/verify", {"order_id": oid}, headers=ADMIN_HEADERS)
+        st, js, _ = cl.get("/api/auth/me", token=tok_a)
+        check(abs(js["user"]["balance"] - (bal0 + 100.0)) < 1e-6, "重复核销不重复入账（幂等）")
         st, js, _ = cl.post("/api/topup", {"product": "wallet", "amount": 0}, token=tok_a)
         check(st == 400, "充值金额 0 → 400")
         st, js, _ = cl.post("/api/topup", {"product": "nope"}, token=tok_a)
@@ -440,11 +477,11 @@ def main():
         check(st == 200 and js["ok"], "新密码登录成功")
 
         print("== 11. 备份导出覆盖新表 / 页面可访问 ==")
-        st, js, _ = cl.get("/api/backup/export?token=gw-backup-2026-claw")
+        st, js, _ = cl.get("/api/backup/export", headers={"X-Backup-Token": "test-backup-token"})
         tabs = js.get("tables", {})
         check(st == 200 and all(t in tabs for t in ["groups", "models", "plans", "orders", "invoices", "api_keys"]),
               "备份导出含全部新表")
-        check(len(tabs["models"]) == 12 and len(tabs["orders"]) >= 3, "备份内模型/订单行数正常")
+        check(len(tabs["models"]) == 14 and len(tabs["orders"]) >= 3, "备份内模型/订单行数正常")
         st, body, _ = cl.get("/console")
         check(st == 200 and "用量日志" in body and "充值 / 账单" in body, "控制台页面可访问且含新模块")
         st, body, _ = cl.get("/")

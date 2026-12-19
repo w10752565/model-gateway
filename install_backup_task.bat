@@ -23,10 +23,20 @@ if errorlevel 1 (
     exit /b 1
 )
 
+echo [0/3] 检查备份凭据环境变量（值不写入脚本/任务/日志）...
+if "%BACKUP_TOKEN%"=="" (
+    echo [错误] 未设置环境变量 BACKUP_TOKEN。
+    echo   请先在系统环境变量中设置 BACKUP_TOKEN（与服务端同一凭据），
+    echo   重开本窗口后再运行。不要把凭据写进任何文件。
+    pause
+    exit /b 1
+)
+echo   BACKUP_TOKEN 已设置（值不显示）
+
 echo [1/3] 删除旧的同名任务（如果存在）...
 schtasks /Delete /TN "%TASK_NAME%" /F >nul 2>&1
 
-echo [2/3] 创建每日 02:00 自动备份任务...
+echo [2/3] 创建每日 02:00 自动备份任务（继承当前用户环境变量）...
 schtasks /Create /TN "%TASK_NAME%" /TR "\"%PYTHON%\" \"%SCRIPT%\"" /SC DAILY /ST 02:00 /F
 if errorlevel 1 (
     echo [错误] 创建任务失败，请确认是否"以管理员身份运行"

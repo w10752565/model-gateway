@@ -14,7 +14,18 @@ import test_p0p1 as T
 from test_p0p1 import check, db_rows, db_exec, call_chat
 
 CST = timezone(timedelta(hours=8))
-ADMIN = {"X-Admin-Token": "gw-backup-2026-claw"}
+ADMIN = {"X-Admin-Token": "test-admin-token"}
+
+def pay_order(cl, tok, product, amount=None, method="alipay"):
+    """P0-1：充值→建待核订单→管理员核销到账（替代旧的即时到账演示）。"""
+    body = {"product": product, "method": method}
+    if amount is not None:
+        body["amount"] = amount
+    st, js, _ = cl.post("/api/topup", body, token=tok)
+    if st != 200:
+        return st, js
+    oid = js["order"]["id"]
+    return cl.post("/api/admin/order/verify", {"order_id": oid}, headers=ADMIN)
 
 
 def reg(cl, email, **kw):
@@ -166,27 +177,27 @@ def main():
               "注册带 ref → 归因到推广人（大小写不敏感）")
         st, js = reg(cl, "b2@t.com", ref=code)
         tok_b2 = js["token"]
-        st, js, _ = cl.post("/api/topup", {"product": "wallet", "amount": 100, "method": "alipay"}, token=tok_b1)
-        check(st == 200, "被推荐人 b1 钱包充值 100")
+        st, js, _ = pay_order(cl, tok_b1, "wallet", 100)
+        check(st == 200, "被推荐人 b1 钱包充值 100（待核订单→管理员核销）")
         st, js, _ = cl.get("/api/referral", token=tok_p)
         check(abs(js["stats"]["total_commission"] - 10.0) < 1e-6 and js["stats"]["valid_paid_users"] == 1
               and js["stats"]["level"]["code"] == "L1" and abs(js["stats"]["level"]["rate"] - 0.10) < 1e-9,
               "第 1 个有效付费用户：10% → 佣金 10.0（L1）", js["stats"]["total_commission"])
-        st, js, _ = cl.post("/api/topup", {"product": "monthly_basic", "method": "alipay"}, token=tok_b2)
-        check(st == 200, "b2 买月卡 99")
+        st, js, _ = pay_order(cl, tok_b2, "monthly_basic")
+        check(st == 200, "b2 买月卡 99（核销后到账）")
         st, js, _ = cl.get("/api/referral", token=tok_p)
         check(abs(js["stats"]["total_commission"] - 19.9) < 1e-6 and js["stats"]["valid_paid_users"] == 2,
               "第 2 个有效付费用户：99×10%=9.9 → 累计 19.9", js["stats"]["total_commission"])
         st, js = reg(cl, "b3@t.com", ref=code)
         tok_b3 = js["token"]
-        st, js, _ = cl.post("/api/topup", {"product": "weekly", "method": "wechat"}, token=tok_b3)
+        st, js, _ = pay_order(cl, tok_b3, "weekly", method="wechat")
         st, js, _ = cl.get("/api/referral", token=tok_p)
         check(abs(js["stats"]["total_commission"] - 25.75) < 1e-6 and js["stats"]["level"]["code"] == "L2"
               and js["stats"]["valid_paid_users"] == 3,
               "第 3 个有效付费用户：升 L2(15%) 当月按 39×15%=5.85 → 25.75", js["stats"])
         st, js = reg(cl, "b4@t.com", ref=code)
         tok_b4 = js["token"]
-        st, js, _ = cl.post("/api/topup", {"product": "wallet", "amount": 100}, token=tok_b4)
+        st, js, _ = pay_order(cl, tok_b4, "wallet", 100)
         st, js, _ = cl.get("/api/referral", token=tok_p)
         check(abs(js["stats"]["total_commission"] - 40.75) < 1e-6, "b4 充值 100 → 按 15% 佣金 15 → 累计 40.75",
               js["stats"]["total_commission"])
@@ -358,7 +369,7 @@ def main():
 
         # ============================================================
         print("== 6. 备份覆盖新表 / 重置联动 ==")
-        st, js, _ = cl.get("/api/backup/export?token=gw-backup-2026-claw")
+        st, js, _ = cl.get("/api/backup/export", headers={"X-Backup-Token": "test-backup-token"})
         tabs = js.get("tables", {})
         need = ["sub_invites", "ticket_messages", "commissions", "payouts", "redeem_codes", "redeem_logs", "checkins"]
         check(st == 200 and all(t in tabs for t in need), "备份导出含全部 P2 新表", [t for t in need if t not in tabs])

@@ -6,21 +6,70 @@ a{color:inherit;text-decoration:none}.topbar{height:58px;background:var(--card);
 .logo{font-weight:800;font-size:18px;display:flex;gap:9px;align-items:center}.logo .d{width:28px;height:28px;border-radius:8px;background:var(--brand);color:#fff;display:flex;align-items:center;justify-content:center}
 .nav{display:flex;gap:22px;font-size:13.5px;color:var(--sub)}.nav a.on{color:var(--ink);font-weight:700}
 .right{margin-left:auto}.btn{padding:8px 16px;border:1px solid var(--line);border-radius:8px;background:#fff;cursor:pointer;font:inherit;font-size:13px}
+.btn-primary{background:var(--brand);color:#fff;border-color:var(--brand)}
 .wrap{max-width:1180px;margin:0 auto;padding:40px 24px}.hero{text-align:center;margin-bottom:30px}.hero h1{font-size:34px;margin:0 0 8px}.hero p{color:var(--sub);margin:0}
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px}.panel h2{font-size:16px;margin:0 0 12px;color:var(--brand)}
 .art{padding:9px 0;border-bottom:1px solid var(--line);font-size:13px;display:flex;gap:8px;align-items:flex-start}.art:last-child{border:none}
-.art b{font-weight:600}.art span{color:var(--dim);font-size:11.5px;margin-left:auto;white-space:nowrap}
+.art b{font-weight:600}.art a{color:var(--sub)}.art a:hover{color:var(--brand)}
 .tip{background:#eff6ff;border:1px solid #bfdbfe;color:#1e40af;border-radius:10px;padding:12px 16px;font-size:12.5px;margin-bottom:22px}
+.hl{background:#f0fdf4;border:1px solid #bbf7d0;color:#166534;border-radius:10px;padding:14px 18px;font-size:13.5px;margin-bottom:22px}
+.hl a{color:#15803d;font-weight:700;text-decoration:underline}
 footer{text-align:center;color:var(--dim);font-size:12px;padding:26px}
 </style></head><body>
 <div class="topbar"><a href="/" class="logo"><span class="d">⚡</span>模型网关</a>
-<nav class="nav"><a href="/">首页</a><a href="/pricing">模型价格</a><a href="/docs" class="on">帮助文档</a><a href="/speedtest">线路测速</a></nav>
-<div class="right"><a class="btn" href="/login">登录 / 注册</a></div></div>
-<div class="wrap"><div class="hero"><h1>帮助文档</h1><p>接入指南、API 参考、计费说明与故障排查</p></div>
-<div class="tip">文档结构由 REA 逆向 heyroute.ai 帮助中心整理（40 篇）。本站为原型，部分文档为结构占位，接入真实服务后可替换为完整内容。</div>
-<div class="grid" id="grid"></div></div><footer>模型网关 · 原型演示</footer>
+<nav class="nav"><a href="/">首页</a><a href="/pricing">模型价格</a><a href="/clients">客户端接入</a><a href="/docs" class="on">帮助文档</a><a href="/speedtest">线路测速</a></nav>
+<div class="right"><a class="btn btn-primary" href="/login">登录 / 注册</a></div></div>
+<div class="wrap">
+  <div class="hero"><h1>帮助文档</h1><p>接入指南、API 参考、计费说明与故障排查</p></div>
+  <div class="hl">💡 想把 WorkBuddy / DeepSeek / Harness / Codex / Claude Code / Cursor 接到网关？先看 <a href="/clients">客户端接入指南 →</a>，每个客户端都有完整中文配置步骤和可复制代码。</div>
+  <div class="tip">以下文档介绍网关的通用能力；具体客户端的分步配置请到「客户端接入」页。</div>
+  <div class="grid" id="grid"></div>
+</div>
+<footer>模型网关 · 帮助文档</footer>
 <script>
-const CATS=[{"id": "getting-started", "name": "快速开始", "arts": [{"t": "Tools supported by HeyRouteFind the setup guide for the clie", "page": "choose-setup-path"}, {"t": "Choosing a group and tokenThe group a token is created in de", "page": "choose-group-and-token"}, {"t": "Client guides", "page": "choose-setup-path"}]}, {"id": "api", "name": "API 参考", "arts": [{"t": "Image APIGenerate or edit images with GPT Image or Gemini im", "page": "image-api"}, {"t": "API overviewThe address, token (API key), and per-protocol e", "page": "api-overview"}, {"t": "SDK setupWhether the base URL for the OpenAI, Anthropic, Goo", "page": "sdk-quickstart"}, {"t": "Cross-protocol calls", "page": "protocol-compatibility"}, {"t": "Parameter support", "page": "param-support"}, {"t": "Model names", "page": "model-names"}, {"t": "Reasoning effort", "page": "reasoning-effort"}, {"t": "Tool calling and JSON", "page": "tool-calling-structured-output"}, {"t": "Image and file input", "page": "image-file-input"}, {"t": "Usage fields", "page": "usage-fields-billing"}, {"t": "Prompt caching", "page": "prompt-cache-hit-rate"}, {"t": "Context length", "page": "context-length"}, {"t": "Key restrictions and balance API", "page": "token-limits-balance-api"}, {"t": "Retry strategy", "page": "retry-strategy"}, {"t": "Rate and concurrency", "page": "rate-limits-concurrency"}, {"t": "Streaming and timeouts", "page": "streaming-timeouts"}, {"t": "Image API", "page": "image-api"}, {"t": "Video API", "page": "video-api"}, {"t": "Gemini native API", "page": "gemini-native-api"}, {"t": "Chinese models and Grok", "page": "grok-chinese-models"}, {"t": "OpenAI compatibility", "page": "api-overview"}]}, {"id": "clients", "name": "客户端接入", "arts": [{"t": "Clients", "page": "codex-manual-setup"}, {"t": "Connect with Codex", "page": "codex-manual-setup"}, {"t": "Connect with Claude Code", "page": "claude-manual-setup"}, {"t": "Connect with Claude Desktop", "page": "claude-desktop-setup"}, {"t": "View all 14 articles", "page": "codex-manual-setup"}]}, {"id": "billing", "name": "账户与计费", "arts": [{"t": "Account and billing", "page": "model-pricing-explained"}, {"t": "How model pricing works", "page": "model-pricing-explained"}, {"t": "How the CN model groups deduct credits", "page": "cn-models-billing"}, {"t": "Why credits drain so fast", "page": "credit-burn-rate"}, {"t": "View all 9 articles", "page": "model-pricing-explained"}]}, {"id": "troubleshooting", "name": "故障排查", "arts": [{"t": "Troubleshooting", "page": "error-codes"}, {"t": "Error code reference", "page": "error-codes"}, {"t": "401 / 403: invalid key or no access", "page": "config-auth-errors"}, {"t": "404: model not found", "page": "group-model-not-enabled"}, {"t": "View all 13 articles", "page": "error-codes"}, {"t": "What to include when contacting support", "page": "support-handoff"}]}];
-document.getElementById('grid').innerHTML=CATS.map(c=>`<div class="panel"><h2>${c.name} · ${c.arts.length} 篇</h2>${c.arts.map(a=>`<div class="art"><b>${a.t.replace(/&/g,'&amp;').replace(/</g,'&lt;')}</b></div>`).join('')}</div>`).join('');
+// 自有中文文档结构（不复制任何第三方文档标题/文案）
+const CATS=[
+  {id:'start',name:'快速开始',arts:[
+    {t:'三步接入：注册 → 建 Key → 换地址',page:'/clients'},
+    {t:'创建与管理 API Key',page:'/console'},
+    {t:'选择分组与可用模型',page:'/pricing'},
+    {t:'客户端接入指南（7 个客户端）',page:'/clients'}
+  ]},
+  {id:'api',name:'API 参考',arts:[
+    {t:'API 概览：地址 / Key / 协议',page:'/clients'},
+    {t:'OpenAI 兼容接口',page:'/clients'},
+    {t:'Anthropic 兼容接口',page:'/clients'},
+    {t:'Gemini 原生接口',page:'/clients'},
+    {t:'图片与视频接口',page:'/clients'},
+    {t:'模型名称与别名',page:'/pricing'},
+    {t:'用量字段与计费说明',page:'/console'},
+    {t:'流式输出与超时',page:'/clients'},
+    {t:'缓存命中与省钱技巧',page:'/pricing'}
+  ]},
+  {id:'clients',name:'客户端接入',arts:[
+    {t:'WorkBuddy 接入',page:'/clients'},
+    {t:'DeepSeek SDK 接入',page:'/clients'},
+    {t:'Harness 接入',page:'/clients'},
+    {t:'Codex CLI 接入',page:'/clients'},
+    {t:'Claude Code 接入',page:'/clients'},
+    {t:'Cursor 接入',page:'/clients'},
+    {t:'通用 curl 调用',page:'/clients'}
+  ]},
+  {id:'billing',name:'账户与计费',arts:[
+    {t:'钱包充值与待核订单',page:'/console'},
+    {t:'卡 / 券扣费顺序',page:'/console'},
+    {t:'明码标价与历史账单',page:'/pricing'},
+    {t:'省钱计算器',page:'/pricing'},
+    {t:'发票申请',page:'/console'}
+  ]},
+  {id:'trouble',name:'故障排查',arts:[
+    {t:'401：Key 无效或无权限',page:'/clients'},
+    {t:'404：模型不存在',page:'/clients'},
+    {t:'402：余额不足',page:'/console'},
+    {t:'429：请求过于频繁',page:'/clients'},
+    {t:'提交工单联系支持',page:'/console'}
+  ]}
+];
+document.getElementById('grid').innerHTML=CATS.map(c=>`<div class="panel"><h2>${c.name} · ${c.arts.length} 篇</h2>${c.arts.map(a=>`<div class="art"><a href="${a.page}"><b>${a.t}</b></a></div>`).join('')}</div>`).join('');
 </script></body></html>

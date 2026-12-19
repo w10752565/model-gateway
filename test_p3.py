@@ -108,7 +108,8 @@ def main():
 
         st, ov, _ = cl.get("/api/overview", token=tok)
         d = ov.get("dash") or {}
-        check(d.get("req_total", 0) >= 7, "看板统计所有协议调用", d.get("req_total"))
+        # P0-4：count_tokens 只计数不落账，故 7 次调用里只有 6 次计入用量
+        check(d.get("req_total", 0) >= 6, "看板统计所有协议调用（count_tokens 不计）", d.get("req_total"))
         st, logs, _ = cl.get("/api/logs?type=consume", token=tok)
         clients = {x.get("client") for x in logs.get("logs", [])}
         check({"responses", "messages", "gemini", "images", "videos", "stream"} <= clients,

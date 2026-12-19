@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<title>客户端接入指南 · 模型网关</title>
+<style>
+  :root{
+    --bg:#0a0e1a; --bg2:#0f1524; --card:#141b2d; --card2:#1a2338;
+    --line:#26304a; --ink:#e8edf7; --sub:#93a0bd; --dim:#64708c;
+    --brand:#4f7cff; --brand2:#7c5cff; --cyan:#22d3ee; --ok:#22c55e; --warn:#f59e0b;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    line-height:1.65}
+  a{color:inherit;text-decoration:none}
+  .wrap{max-width:1120px;margin:0 auto;padding:0 24px}
+  nav{position:sticky;top:0;z-index:50;background:rgba(10,14,26,.9);backdrop-filter:blur(12px);
+    border-bottom:1px solid var(--line)}
+  nav .wrap{height:62px;display:flex;align-items:center;justify-content:space-between}
+  .logo{display:flex;align-items:center;gap:10px;font-weight:800;font-size:18px}
+  .logo .dot{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,var(--brand),var(--brand2));
+    display:flex;align-items:center;justify-content:center;font-size:15px}
+  .nav-links{display:flex;gap:22px;align-items:center;font-size:13.5px;color:var(--sub)}
+  .nav-links a:hover{color:var(--ink)}
+  .btn{display:inline-block;padding:9px 18px;border-radius:9px;font-weight:700;font-size:13.5px;
+    cursor:pointer;border:none;transition:.2s}
+  .btn-primary{background:linear-gradient(135deg,var(--brand),var(--brand2));color:#fff;
+    box-shadow:0 6px 20px rgba(79,124,255,.3)}
+  .btn-primary:hover{transform:translateY(-2px)}
+  .btn-ghost{background:var(--card);color:var(--ink);border:1px solid var(--line)}
+
+  .hero{position:relative;overflow:hidden;padding:64px 0 40px;text-align:center}
+  .hero:before{content:"";position:absolute;top:-200px;left:50%;transform:translateX(-50%);
+    width:800px;height:440px;background:radial-gradient(ellipse,rgba(79,124,255,.2),transparent 65%);pointer-events:none}
+  .hero .tag{display:inline-block;padding:5px 14px;border-radius:30px;font-size:12px;
+    background:rgba(34,211,238,.1);color:var(--cyan);border:1px solid rgba(34,211,238,.3);margin-bottom:16px}
+  .hero h1{font-size:40px;line-height:1.25;margin:0 0 14px;font-weight:850;letter-spacing:-1px}
+  .hero h1 .grad{background:linear-gradient(135deg,var(--brand),var(--cyan));
+    -webkit-background-clip:text;background-clip:text;color:transparent}
+  .hero p{font-size:16px;color:var(--sub);max-width:680px;margin:0 auto}
+
+  /* 通用配置条 */
+  .common{background:linear-gradient(135deg,var(--card),var(--bg2));border:1px solid var(--line);
+    border-radius:16px;padding:24px 26px;margin:8px 0 34px}
+  .common h2{font-size:18px;margin:0 0 16px}
+  .kv{display:grid;grid-template-columns:130px 1fr;gap:10px 16px;align-items:center;font-size:14px;margin:8px 0}
+  .kv .k{color:var(--sub)}
+  .val{background:var(--bg2);border:1px solid var(--line);border-radius:8px;padding:8px 12px;
+    font-family:Consolas,Monaco,monospace;font-size:13px;color:var(--cyan);
+    display:flex;align-items:center;justify-content:space-between;gap:10px;word-break:break-all}
+  .copy{background:var(--card2);border:1px solid var(--line);color:var(--sub);border-radius:6px;
+    padding:3px 9px;font-size:11.5px;cursor:pointer;white-space:nowrap;flex-shrink:0}
+  .copy:hover{border-color:var(--brand);color:var(--ink)}
+
+  /* 客户端网格 */
+  .sec-h{display:flex;align-items:baseline;gap:12px;margin:34px 0 16px}
+  .sec-h h2{font-size:24px;margin:0}
+  .sec-h span{color:var(--dim);font-size:13px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:16px}
+  .ccard{background:linear-gradient(160deg,var(--card),var(--bg2));border:1px solid var(--line);
+    border-radius:16px;overflow:hidden;transition:.25s}
+  .ccard:hover{border-color:var(--brand);transform:translateY(-3px);box-shadow:0 12px 30px rgba(79,124,255,.12)}
+  .chead{padding:20px 22px;display:flex;align-items:center;gap:14px;cursor:pointer}
+  .cicon{width:46px;height:46px;border-radius:12px;display:flex;align-items:center;justify-content:center;
+    font-size:22px;font-weight:800;flex-shrink:0;background:rgba(79,124,255,.14);border:1px solid rgba(79,124,255,.3)}
+  .cname{font-size:17px;font-weight:750}
+  .csub{font-size:12px;color:var(--dim);margin-top:2px}
+  .chev{margin-left:auto;color:var(--dim);font-size:18px;transition:.25s}
+  .ccard.open .chev{transform:rotate(180deg)}
+  .cbody{display:none;padding:0 22px 22px;border-top:1px solid var(--line)}
+  .ccard.open .cbody{display:block}
+  .step{margin-top:16px}
+  .step .n{display:inline-block;width:20px;height:20px;border-radius:50%;background:var(--brand);
+    color:#fff;font-size:11.5px;text-align:center;line-height:20px;margin-right:8px;font-weight:700}
+  .step .t{font-weight:650;font-size:14px}
+  .step .d{color:var(--sub);font-size:13px;margin:6px 0 0 28px}
+  .code{background:#070b14;border:1px solid var(--line);border-radius:10px;padding:14px;margin:8px 0 0 28px;
+    font-family:Consolas,Monaco,monospace;font-size:12px;color:#9fe6c0;overflow:auto;white-space:pre;line-height:1.55}
+  .code .cm{color:#5c6b8a}
+  .note{background:rgba(245,158,11,.08);border:1px solid rgba(245,158,11,.28);color:#fcd34d;
+    border-radius:8px;padding:9px 12px;font-size:12.5px;margin:12px 0 0 28px}
+  .modtag{display:inline-block;padding:2px 9px;border-radius:6px;background:var(--card2);
+    font-size:12px;color:var(--cyan);font-family:Consolas,monospace;margin:2px 4px 2px 0}
+
+  .faq{margin-top:40px}
+  .faq details{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 18px;margin:8px 0}
+  .faq summary{cursor:pointer;font-weight:650;font-size:14px}
+  .faq details p{color:var(--sub);font-size:13px;margin:10px 0 0}
+
+  footer{border-top:1px solid var(--line);padding:24px 0;text-align:center;color:var(--dim);font-size:12px;margin-top:50px}
+  .toast{position:fixed;bottom:24px;left:50%;transform:translateX(-50%) translateY(20px);
+    background:var(--card2);border:1px solid var(--brand);color:var(--ink);padding:10px 20px;
+    border-radius:9px;font-size:13px;opacity:0;transition:.3s;z-index:99;pointer-events:none}
+  .toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+  @media(max-width:760px){
+    .hero h1{font-size:28px}.nav-links{display:none}.kv{grid-template-columns:1fr;gap:4px}
+    .code,.note,.step .d{margin-left:0}
+  }
+</style>
+</head>
+<body>
+<nav><div class="wrap">
+  <a href="/" class="logo"><span class="dot">⚡</span>模型网关</a>
+  <div class="nav-links">
+    <a href="/">首页</a><a href="/pricing">模型价格</a>
+    <a href="/clients" style="color:var(--ink);font-weight:700">客户端接入</a>
+    <a href="/docs">帮助文档</a><a href="/speedtest">线路测速</a>
+  </div>
+  <a href="/login" class="btn btn-primary">免费注册</a>
+</div></nav>
+
+<header class="hero"><div class="wrap">
+  <span class="tag">🔌 一次接入 · 多客户端通用</span>
+  <h1>把你的工具，<span class="grad">接到同一个网关</span></h1>
+  <p>下面按客户端给出完整接入配置。所有地址自动适配当前站点，复制即可用。没有 Key 先去注册一个。</p>
+</div></header>
+
+<div class="wrap">
+  <!-- 通用配置（动态填充） -->
+  <div class="common">
+    <h2>🔑 通用配置（所有客户端都用这三个值）</h2>
+    <div class="kv"><span class="k">Base URL / API 地址</span><div class="val"><span id="vBase">加载中…</span><button class="copy" data-copy="vBase">复制</button></div></div>
+    <div class="kv"><span class="k">API Key</span><div class="val"><span id="vKey">在控制台创建后复制（sk-gw-…）</span><button class="copy" id="copyKey">复制</button></div></div>
+    <div class="kv"><span class="k">推荐模型</span><div class="val" style="color:var(--ink)"><div>
+      <span class="modtag" id="m1">deepseek-v4.1-flash-1017</span>
+      <span class="modtag" id="m2">deepseek-chat</span>
+    </div><button class="copy" data-copy="m1">复制首选</button></div></div>
+    <div class="kv"><span class="k">获取 Key</span><div class="val" style="color:var(--ink)"><a id="vConsole" href="/login" style="color:var(--cyan)">登录控制台 → API Key 管理 → 创建</a></div></div>
+  </div>
+
+  <div class="sec-h"><h2>客户端接入指南</h2><span>点击展开完整步骤 · 7 个客户端</span></div>
+  <div class="grid" id="clientGrid"></div>
+
+  <div class="faq">
+    <div class="sec-h"><h2>常见问题</h2></div>
+    <details><summary>401 invalid_api_key：Key 不对？</summary>
+      <p>确认 Key 是 <code>sk-gw-</code> 开头、复制完整没带空格；在控制台「API Key」页确认未吊销、未过期、IP 白名单包含你的出口 IP。</p></details>
+    <details><summary>404 model_not_found：模型找不到？</summary>
+      <p>模型名要与该 Key 所属分组匹配。先用 <code>GET /v1/models</code> 列出当前 Key 可用的模型，照返回的 id 填。</p></details>
+    <details><summary>Base URL 后面要不要带 /v1？</summary>
+      <p>要看客户端：OpenAI 兼容类一般填到 <code>/v1</code>（客户端自己补 <code>/chat/completions</code>）；直接 curl 则要写全 <code>/v1/chat/completions</code>。下面每个客户端已按各自规则给好。</p></details>
+    <details><summary>余额不足 / 402？</summary>
+      <p>先在控制台「钱包总览」充值或领体验金；注意体验券仅标准分组可用。按量扣费，历史账单不因改价重算。</p></details>
+  </div>
+</div>
+
+<footer>模型网关 · 客户端接入指南 ｜ 所有地址自动适配当前站点</footer>
+<div class="toast" id="toast">已复制</div>
+
+<script>
+// 站点配置：从后端取，本地/公网自动适配，不硬编码
+let CFG={base_url:location.origin,api_base:location.origin+'/v1',console_url:location.origin+'/console'};
+fetch('/api/public/config').then(r=>r.json()).then(c=>{ if(c && c.base_url){CFG=c;paintCfg();} }).catch(()=>paintCfg());
+
+function paintCfg(){
+  document.getElementById('vBase').textContent=CFG.api_base;
+  document.getElementById('vConsole').href=CFG.console_url;
+  document.getElementById('vConsole').textContent=CFG.console_url+' → API Key 管理 → 创建';
+  // 重新渲染客户端卡片（代码里的地址占位符替换为真实值）
+  renderClients();
+}
+function toast(msg){const t=document.getElementById('toast');t.textContent=msg;t.classList.add('on');setTimeout(()=>t.classList.remove('on'),1500);}
+document.querySelectorAll('.copy').forEach(b=>b.addEventListener('click',()=>{
+  const id=b.dataset.copy; if(id==='copyKey')return;
+  const txt=document.getElementById(id).textContent.trim();
+  navigator.clipboard.writeText(txt).then(()=>toast('已复制'),()=>toast('复制失败，请手动选'));
+}));
+document.getElementById('copyKey').addEventListener('click',()=>toast('请先到控制台创建 Key 再复制'));
+
+// 各客户端配置：{{API_BASE}} 会被替换为真实地址
+const CLIENTS=[
+  {
+    name:'WorkBuddy', icon:'W', color:'#4f7cff', sub:'AI 助手 · 自定义 OpenAI 兼容模型',
+    steps:[
+      {t:'创建 API Key',d:'打开控制台，在「API Key」页点创建，复制 sk-gw- 开头的 Key。'},
+      {t:'添加自定义模型',d:'在 WorkBuddy 的模型配置里选择「OpenAI 兼容 / 自定义接口」，填入下面的地址与 Key。'},
+      {t:'填写 Base URL',d:'填到 /v1 即可，客户端会自动补 /chat/completions。',code:'API Base URL：{{API_BASE}}\nAPI Key：sk-gw-你的Key\n模型名：deepseek-v4.1-flash-1017'},
+      {t:'保存并测试',d:'发一条「你好」验证返回 200 即接入成功。'}
+    ],
+    note:'若 WorkBuddy 要求填完整 endpoint，改用 {{API_BASE}}/chat/completions。'
+  },
+  {
+    name:'DeepSeek', icon:'D', color:'#0ea5e9', sub:'官方 Python / Node SDK 换 base_url',
+    steps:[
+      {t:'安装 SDK',d:'pip install openai（用 OpenAI 兼容协议调用最省事）。',code:'pip install openai'},
+      {t:'改 base_url 和 key',d:'把官方地址换成网关地址，Key 换成网关 Key。',code:'from openai import OpenAI\n\nclient = OpenAI(\n  api_key="sk-gw-你的Key",\n  base_url="{{API_BASE}}"\n)\nresp = client.chat.completions.create(\n  model="deepseek-v4.1-flash-1017",\n  messages=[{"role":"user","content":"你好"}]\n)\nprint(resp.choices[0].message.content)'},
+      {t:'运行验证',d:'看到模型回复即成功；余额在控制台「钱包总览」查看。'}
+    ]
+  },
+  {
+    name:'Harness', icon:'H', color:'#7c5cff', sub:'自定义 Endpoint 接入',
+    steps:[
+      {t:'新建自定义模型',d:'在 Harness 的模型/端点配置里新增一个自定义 OpenAI 兼容端点。'},
+      {t:'填端点信息',d:'Base URL 填到 /v1；Key 填网关 Key；模型名填 deepseek-v4.1-flash-1017。',code:'Endpoint / Base URL：{{API_BASE}}\nAPI Key：sk-gw-你的Key\nModel：deepseek-v4.1-flash-1017'},
+      {t:'测试连接',d:'点「测试」或发一条消息，确认返回正常。'}
+    ],
+    note:'Harness 若要求协议类型，选 OpenAI / Chat Completions，不要选 Responses 以外的私有协议。'
+  },
+  {
+    name:'Codex', icon:'C', color:'#10b981', sub:'OpenAI Codex CLI · config.toml',
+    steps:[
+      {t:'创建 Key',d:'控制台创建 Key，复制 sk-gw-…。'},
+      {t:'改配置文件',d:'编辑 ~/.codex/config.toml，指向网关。',code:'model_provider = "gw"\nmodel = "deepseek-v4.1-flash-1017"\n\n[model_providers.gw]\nname = "模型网关"\nbase_url = "{{API_BASE}}"\nenv_key = "GW_API_KEY"'},
+      {t:'设置环境变量',d:'把 Key 放进环境变量，别写进配置文件。',code:'export GW_API_KEY="sk-gw-你的Key"'},
+      {t:'运行',d:'codex 启动，发一条指令验证。'}
+    ]
+  },
+  {
+    name:'Claude Code', icon:'Cl', color:'#f59e0b', sub:'Anthropic 兼容协议接入',
+    steps:[
+      {t:'创建 Key',d:'控制台创建 Key。'},
+      {t:'设置环境变量',d:'Claude Code 支持自定义 Anthropic 兼容地址。',code:'export ANTHROPIC_BASE_URL="{{API_BASE}}"\nexport ANTHROPIC_API_KEY="sk-gw-你的Key"\nexport ANTHROPIC_MODEL="claude-sonnet-4-5"'},
+      {t:'启动验证',d:'运行 claude，发消息确认走的是网关。'}
+    ],
+    note:'模型名要与 Key 分组匹配；claude 分组的模型需该 Key 在 claude 组。用 /v1/models 查可用列表。'
+  },
+  {
+    name:'Cursor', icon:'Cu', color:'#22d3ee', sub:'OpenAI 兼容自定义 API',
+    steps:[
+      {t:'打开设置',d:'Cursor → Settings → Models → OpenAI API Key，勾选「Override OpenAI Base URL」。'},
+      {t:'填地址与 Key',d:'Base URL 填到 /v1，Key 填网关 Key。',code:'Override Base URL：{{API_BASE}}\nOpenAI API Key：sk-gw-你的Key'},
+      {t:'选模型',d:'在模型列表选择 deepseek-v4.1-flash-1017，发一条代码问题验证。'}
+    ]
+  },
+  {
+    name:'通用 curl', icon:'>', color:'#64708c', sub:'任意语言 / 脚本直接调用',
+    steps:[
+      {t:'直接发请求',d:'复制下面命令，把 Key 换成自己的，回车即可看到返回。',code:'curl {{API_BASE}}/chat/completions \\\n  -H "Authorization: Bearer sk-gw-你的Key" \\\n  -H "Content-Type: application/json" \\\n  -d \'{"model":"deepseek-v4.1-flash-1017",\\\n      "messages":[{"role":"user","content":"你好"}]}\''},
+      {t:'查看用量',d:'调用后在控制台「使用日志」可看到本次 token、实扣与缓存命中。'}
+    ]
+  }
+];
+
+function renderClients(){
+  const grid=document.getElementById('clientGrid'); if(!grid)return;
+  grid.innerHTML=CLIENTS.map((c,i)=>{
+    const steps=c.steps.map((s,j)=>`<div class="step"><span class="n">${j+1}</span><span class="t">${esc(s.t)}</span>
+      ${s.d?`<div class="d">${esc(s.d).replace(/{{API_BASE}}/g,'')}</div>`:''}
+      ${s.code?`<div class="code">${esc(s.code).replace(/\{\{API_BASE\}\}/g,CFG.api_base)}</div>`:''}</div>`).join('');
+    return `<div class="ccard${i===0?' open':''}">
+      <div class="chead" onclick="this.parentNode.classList.toggle('open')">
+        <div class="cicon" style="color:${c.color}">${esc(c.icon)}</div>
+        <div><div class="cname">${esc(c.name)}</div><div class="csub">${esc(c.sub)}</div></div>
+        <div class="chev">⌄</div>
+      </div>
+      <div class="cbody">${steps}${c.note?`<div class="note">${esc(c.note).replace(/\{\{API_BASE\}\}/g,CFG.api_base)}</div>`:''}</div>
+    </div>`;
+  }).join('');
+}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+renderClients();
+</script>
+</body>
+</html>

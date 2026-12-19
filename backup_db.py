@@ -35,7 +35,8 @@ TABLES = ["users", "sessions", "api_keys", "usage", "tickets", "ticket_messages"
           "groups", "models", "plans", "orders", "invoices", "sub_invites", "commissions",
           "payouts", "redeem_codes", "redeem_logs", "checkins",
           "inbox", "captchas", "notify_prefs",
-          "channel_routes", "upstreams", "key_pools", "receivables", "credit_grants", "rmb_wallet", "ops_records"]
+          "channel_routes", "upstreams", "key_pools", "receivables", "credit_grants", "rmb_wallet", "ops_records",
+          "reservations", "verify_audits"]
 
 
 def log(msg):
@@ -193,15 +194,19 @@ tr:last-child td{border-bottom:none}.mono{font-family:Consolas,monospace;color:v
     return idx
 
 
-SITE_URL = "https://huige-model-gateway.onrender.com"
-BACKUP_TOKEN = "gw-backup-2026-claw"
+SITE_URL = os.environ.get("BACKUP_SITE_URL", "https://huige-model-gateway.onrender.com").rstrip("/")
+# N5：凭据只从环境变量读，无默认值；绝不写进源码/URL/日志/报告
+BACKUP_TOKEN = os.environ.get("BACKUP_TOKEN", "").strip()
 
 
 def dump_online():
-    """从线上站点的受保护接口拉取全库数据（无需数据库凭证）"""
+    """从线上站点的受保护接口拉取全库数据。凭据走 X-Backup-Token 请求头，不放 URL。"""
     import urllib.request
-    url = "%s/api/backup/export?token=%s" % (SITE_URL, BACKUP_TOKEN)
-    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    if not BACKUP_TOKEN:
+        raise RuntimeError("缺少环境变量 BACKUP_TOKEN（在线备份需要授权凭据）")
+    url = "%s/api/backup/export" % SITE_URL
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "gw-backup/1.0", "X-Backup-Token": BACKUP_TOKEN})
     with urllib.request.urlopen(req, timeout=60) as r:
         payload = json.loads(r.read().decode())
     if not payload.get("ok"):
