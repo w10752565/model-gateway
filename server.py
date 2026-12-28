@@ -180,6 +180,7 @@ def _builtin_upstreams():
         "list_in": 2.0, "list_out": 10.0,
         "cost_in": 2.0, "cost_out": 10.0, "cost_cache_read": 0.2, "cost_cache_write": 2.0,
         "provider": "湖北移动2",
+        "always_reasoning": True,   # GLM-5.3-Flash 强制思考：reasoning token 不受 max_tokens 钳制，预留需加余量
     }
     return {
         "GLM-5.3-Flash": _hb2,
@@ -776,6 +777,36 @@ class Store:
             return n
 
 
+def validate_runtime(on_cloud):
+    """N4 启动强校验：生产必需项缺失即拒绝启动；演示禁止真实上游；只输出存在性不输出值。"""
+    required = []
+    if PRODUCTION:
+        required = ["DATABASE_URL", "ADMIN_TOKEN", "BACKUP_TOKEN"]
+        if ALLOW_MOCK_BILLING:
+            required.append("(ALLOW_MOCK_BILLING 不得与 PRODUCTION 同时开启)")
+        missing = [k for k in required if k.startswith("(") or not os.environ.get(k, "").strip()]
+        if missing:
+            sys.stderr.write("启动失败：生产模式缺失必需配置 %s\n" % ", ".join(missing))
+            sys.exit(2)
+        if not UPSTREAM_REGISTRY:
+            sys.stderr.write("启动失败：生产模式未配置任何可用上游(UPSTREAM_REGISTRY)\n")
+            sys.exit(2)
+    if on_cloud and not PRODUCTION:
+        sys.stderr.write("启动失败：云端运行必须显式设置 PRODUCTION=1\n")
+        sys.exit(2)
+    # 演示模式禁止配置真实上游 Key（防演示误调真实付费上游）
+    if not PRODUCTION:
+        real_keys = [k for k in os.environ if k.endswith("_API_KEY") and
+                     os.environ.get(k, "").strip() and k != "STUB_UPSTREAM_KEY"]
+        # 注意：这里只判断"存在性"，绝不输出值
+        if real_keys:
+            sys.stderr.write("警告：演示模式检测到真实上游 Key 已配置（%s），将不使用\n" % ", ".join(real_keys))
+
+
+# N4：启动强校验必须在连接数据库【之前】执行（此前 psycopg 缺失时 DB 初始化走 sqlite
+# 兜底才“碰巧”先报校验错误；本机装回 psycopg 后，坏 DSN 会在校验前崩，遮蔽真实提示）。
+validate_runtime(bool(os.environ.get("RENDER") or os.environ.get("IS_RENDER")))
+
 DB = Store()
 
 
@@ -1129,8 +1160,20 @@ def estimate_max_charge(model, body, msgs=None, spec=None):
     if req_out > MAX_TOKENS_PER_REQ or in_est > MAX_TOKENS_PER_REQ:
         return {"ok": False, "reason": "token_limit_exceeded",
                 "in_tok": in_est, "out_cap": req_out}
+    # always_reasoning 模型：reasoning token 不受 max_tokens 钳制（GLM-5.3-Flash 实测），预留加余量；
+    # 极短 prompt 的真实 in token 高于字符估算（'hi' 实测 15~18 token），in_est 设下限。
+    def _spec_first(s):
+        if isinstance(s, dict) and isinstance(s.get("candidates"), list) and s["candidates"]:
+            return s["candidates"][0]
+        return s if isinstance(s, dict) else {}
+    _spec0 = _spec_first(spec)
+    if _spec0.get("always_reasoning"):
+        req_out_eff = req_out + 2048
+        in_est = max(in_est, 16)
+    else:
+        req_out_eff = req_out
     # 客户侧最坏费用（列表价 × 折扣，缓存命中按 0 计=最贵）
-    cust = compute_cost(model, in_est, req_out, 0, 0)["charged"]
+    cust = compute_cost(model, in_est, req_out_eff, 0, 0)["charged"]
     if cust > MAX_CHARGE_PER_REQ:
         return {"ok": False, "reason": "charge_limit_exceeded",
                 "in_tok": in_est, "out_cap": req_out, "customer_charge": round(cust, 8)}
@@ -1142,7 +1185,7 @@ def estimate_max_charge(model, body, msgs=None, spec=None):
         # 多候选取最贵的单价，保守覆盖故障转移到高价候选的情况
         cin = max(_c(c.get("cost_in"), 2.0) for c in cands)
         cout = max(_c(c.get("cost_out"), 8.0) for c in cands)
-        upstream = round((in_est * cin + req_out * cout) / 1e6, 8)
+        upstream = round((in_est * cin + req_out_eff * cout) / 1e6, 8)
     else:
         upstream = 0.0
     return {"ok": True, "customer_charge": round(cust, 8), "upstream_cost": upstream,
@@ -1213,11 +1256,11 @@ def _refund_layers(uid, payer_id, layers, amount):
         if l["layer"] == "wallet":
             DB.execute("UPDATE users SET balance=COALESCE(balance,0)+? WHERE id=?", (share, payer_id))
         elif l.get("plan_id"):
-            DB.execute("UPDATE plans SET remaining=MIN(total_credit, COALESCE(remaining,0)+?) WHERE id=?",
-                       (share, l["plan_id"]))
+            DB.execute("UPDATE plans SET remaining=CASE WHEN total_credit < COALESCE(remaining,0)+? THEN total_credit ELSE COALESCE(remaining,0)+? END WHERE id=?",
+                       (share, share, l["plan_id"]))
             if l["layer"] == "monthly":
-                DB.execute("UPDATE plans SET daily_used=MAX(0, COALESCE(daily_used,0)-?) WHERE id=?",
-                           (share, l["plan_id"]))
+                DB.execute("UPDATE plans SET daily_used=CASE WHEN 0 > COALESCE(daily_used,0)-? THEN 0 ELSE COALESCE(daily_used,0)-? END WHERE id=?",
+                           (share, share, l["plan_id"]))
 
 
 def settle_reservation(rid, actual_charge, actual_upstream_cost=0.0):
@@ -1243,8 +1286,8 @@ def settle_reservation(rid, actual_charge, actual_upstream_cost=0.0):
         # 1) 退还客户预留 + 平台成本预留
         if reserved > 0:
             _refund_layers(r["user_id"], r["payer_id"], old_layers, reserved)
-        DB.execute("UPDATE api_keys SET spent=MAX(0,COALESCE(spent,0)-?) WHERE id=?",
-                   (reserved, r["key_id"]))
+        DB.execute("UPDATE api_keys SET spent=CASE WHEN 0 > COALESCE(spent,0)-? THEN 0 ELSE COALESCE(spent,0)-? END WHERE id=?",
+                   (reserved, reserved, r["key_id"]))
         cur = _platform_spent()
         DB.execute("UPDATE sysmeta SET v=? WHERE k='platform_reserved'",
                    (str(round(max(0.0, cur - reserved_up), 8)),))
@@ -1280,8 +1323,8 @@ def release_reservation(rid):
         cur = _platform_spent()
         DB.execute("UPDATE sysmeta SET v=? WHERE k='platform_reserved'",
                    (str(round(max(0.0, cur - reserved_up), 8)),))
-        DB.execute("UPDATE api_keys SET spent=MAX(0,COALESCE(spent,0)-?) WHERE id=?",
-                   (reserved, r["key_id"]))
+        DB.execute("UPDATE api_keys SET spent=CASE WHEN 0 > COALESCE(spent,0)-? THEN 0 ELSE COALESCE(spent,0)-? END WHERE id=?",
+                   (reserved, reserved, r["key_id"]))
         DB.execute("UPDATE reservations SET final_amount=0,status='released',settled=? WHERE id=?",
                    (now_ts(), rid))
     return True
@@ -4067,38 +4110,11 @@ class Handler(BaseHTTPRequestHandler):
         return send(self, 404, {"error": "not found"})
 
 
-def validate_runtime(on_cloud):
-    """N4 启动强校验：生产必需项缺失即拒绝启动；演示禁止真实上游；只输出存在性不输出值。"""
-    required = []
-    if PRODUCTION:
-        required = ["DATABASE_URL", "ADMIN_TOKEN", "BACKUP_TOKEN"]
-        if ALLOW_MOCK_BILLING:
-            required.append("(ALLOW_MOCK_BILLING 不得与 PRODUCTION 同时开启)")
-        missing = [k for k in required if k.startswith("(") or not os.environ.get(k, "").strip()]
-        if missing:
-            sys.stderr.write("启动失败：生产模式缺失必需配置 %s\n" % ", ".join(missing))
-            sys.exit(2)
-        if not UPSTREAM_REGISTRY:
-            sys.stderr.write("启动失败：生产模式未配置任何可用上游(UPSTREAM_REGISTRY)\n")
-            sys.exit(2)
-    if on_cloud and not PRODUCTION:
-        sys.stderr.write("启动失败：云端运行必须显式设置 PRODUCTION=1\n")
-        sys.exit(2)
-    # 演示模式禁止配置真实上游 Key（防演示误调真实付费上游）
-    if not PRODUCTION:
-        real_keys = [k for k in os.environ if k.endswith("_API_KEY") and
-                     os.environ.get(k, "").strip() and k != "STUB_UPSTREAM_KEY"]
-        # 注意：这里只判断"存在性"，绝不输出值
-        if real_keys:
-            sys.stderr.write("警告：演示模式检测到真实上游 Key 已配置（%s），将不使用\n" % ", ".join(real_keys))
-
-
 if __name__ == "__main__":
     ENV_PORT = os.environ.get("PORT")
     PORT = int(ENV_PORT or "8765")
     # 云端判定只看 RENDER/IS_RENDER（Render 会注入），PORT 仅表示端口选择，不代表云端
     ON_CLOUD = bool(os.environ.get("RENDER") or os.environ.get("IS_RENDER"))
-    validate_runtime(ON_CLOUD)
     HOST = "0.0.0.0" if ON_CLOUD else "127.0.0.1"
     srv = ThreadingHTTPServer((HOST, PORT), Handler)
     show = HOST
