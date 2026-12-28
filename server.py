@@ -757,7 +757,8 @@ class Store:
             # 单位经济性【只记录不阻断】：负毛利照常上架、照常接受真实请求、不改价。
             # reason/detail 仅用于 sysmeta 差异告警与对账展示。
             reason, detail = unit_economics_note(mid, gid, lin, lout, first)
-            self.execute("INSERT OR REPLACE INTO sysmeta(k,v) VALUES(?,?)",
+            self.execute("""INSERT INTO sysmeta(k,v) VALUES(?,?)
+                            ON CONFLICT(k) DO UPDATE SET v=excluded.v""",
                          ("unit_econ_note_" + mid, json.dumps({"reason": reason, **detail})))
             note = "上游真实转发（%d 候选）：%s" % (len(cands), str(first.get("upstream_model") or mid))
             if reason == "below_cost_noted":

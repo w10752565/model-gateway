@@ -85,6 +85,8 @@ def main():
 
     os.environ.pop("HUBEI_MOBILE2_API_KEY", None)
     ck("未配密钥时能力判定为 unavailable", S.model_capability("GLM-5.3-Flash") == "unavailable")
+    src = open(os.path.join(ROOT, "server.py"), encoding="utf-8").read()
+    ck("上架 SQL 兼容 Postgres（无 SQLite 专属 INSERT OR REPLACE）", "INSERT OR REPLACE" not in src)
 
     print("\n========== 结果：湖北移动2 PASS %d / FAIL %d ==========" % (PASS, FAIL))
     return 0 if FAIL == 0 else 1
