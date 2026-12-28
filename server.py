@@ -172,7 +172,18 @@ UPSTREAM_REGISTRY = _load_upstream_registry()
 # 内置补充上游：让新模型 id 直接出现在 Harness 的可选列表里并能真实调用。
 # 只在没有同名注册项时补充，不覆盖环境变量里的配置；Key 仍只从 MOMA_API_KEY 读。
 def _builtin_upstreams():
+    # 湖北移动2（goldlok）：上游结算价暂按标价估算，待账单核对；Key 只从环境变量读。
+    _hb2 = {
+        "base_url": "https://api.goldlok.net/v1", "key_env": "HUBEI_MOBILE2_API_KEY",
+        "upstream_model": "GLM-5.3-Flash", "name": "GLM-5.3-Flash",
+        "vendor": "湖北移动2", "group_id": "standard",
+        "list_in": 2.0, "list_out": 10.0,
+        "cost_in": 2.0, "cost_out": 10.0, "cost_cache_read": 0.2, "cost_cache_write": 2.0,
+        "provider": "湖北移动2",
+    }
     return {
+        "GLM-5.3-Flash": _hb2,
+        "glm-5.3-flash": _hb2,
         "deepseek-v4.1-flash-1017": {
             "base_url": "https://moma.cmecloud.cn/v1", "key_env": "MOMA_API_KEY",
             "upstream_model": "deepseek-v4.1-flash-1017", "name": "DeepSeek V4.1 Flash 1017",
@@ -347,6 +358,13 @@ PRODUCTS = {
     "monthly_basic": {"kind": "monthly", "name": "月卡·标准", "price": 99.0,  "credit": 150.0, "days": 30, "daily": 5.0},
     "monthly_pro":   {"kind": "monthly", "name": "月卡·进阶", "price": 199.0, "credit": 320.0, "days": 30, "daily": 12.0},
 }
+
+def public_products():
+    """生产只展示当前可下单的充值；演示环境保留完整原型商品。"""
+    out = {"wallet": {"kind": "wallet", "name": "钱包充值"}}
+    if not PRODUCTION:
+        out.update(PRODUCTS)
+    return out
 TOPUP_METHODS = ["alipay", "wechat", "stripe", "crypto", "rmb"]
 METHOD_NAMES = {"alipay": "支付宝", "wechat": "微信支付", "stripe": "银行卡(Stripe)", "crypto": "加密货币 USDT"}
 DEDUCT_ORDERS = ("benefits_first", "wallet_first")
@@ -937,9 +955,35 @@ def models_with_capability(rows):
     return out
 
 
+def available_raw_models(rows=None):
+    """服务端可选模型：生产只保留已配置凭据的真实上游，历史统计仍可使用全量模型。"""
+    rows = models_all() if rows is None else rows
+    return rows if not PRODUCTION else [m for m in rows if model_capability(m["id"]) == "real"]
+
+
+def public_pricing_groups():
+    """只根据当前模型库生成公开价目；不把静态参考表当成可售商品。"""
+    grouped = {}
+    for m in models_with_capability(models_all()):
+        grouped.setdefault(m["group_id"], []).append({
+            "id": m["id"], "list_in": m["list_in"], "price_in": m["price_in"],
+            "list_cache": m["list_cache_read"], "price_cache": m["price_cache_read"],
+            "list_out": m["list_out"], "price_out": m["price_out"],
+        })
+    result = []
+    for g in groups_all():
+        rows = grouped.get(g["id"])
+        if not rows:
+            continue
+        result.append({"id": g["id"], "name": g["name"], "pct": g["pct"],
+                       "desc": g.get("tagline") or "", "endpoints": "/v1/chat/completions",
+                       "models": rows})
+    return result
+
+
 def models_for_key(key):
     gid = key.get("group_id") or "standard"
-    rows = [m for m in models_all() if m["group_id"] == gid]
+    rows = [m for m in available_raw_models() if m["group_id"] == gid]
     allow = jload(key.get("allow_models"), None)
     if allow:
         rows = [m for m in rows if m["id"] in allow]
@@ -1664,6 +1708,9 @@ def gateway_call(h, body, proto="chat", model_override=None):
         if PRODUCTION and not spec:
             return None, (503, "capability_unavailable",
                           "Model %s has no configured upstream; capability unavailable in production" % model_id)
+        if PRODUCTION and model_capability(model_id) != "real":
+            return None, (503, "capability_unavailable",
+                          "Model %s has no usable upstream credential; capability unavailable in production" % model_id)
         # P0-4 演示调用（mock）默认不扣费、不预留、不触发真实上游；
         # 仅 ALLOW_MOCK_BILLING=1 的原型测试下才让 mock 走计费内核（验证分项数学，非真实资金）。
         is_demo = (not spec) and not ALLOW_MOCK_BILLING
@@ -2066,7 +2113,7 @@ def clean_allow_models(v, gid):
             v = [x.strip() for x in v.split(",") if x.strip()]
     if not isinstance(v, list):
         return None
-    valid = {m["id"] for m in models_all() if m["group_id"] == gid}
+    valid = {m["id"] for m in available_raw_models() if m["group_id"] == gid}
     picked = [x for x in v if x in valid]
     return jdump(picked) if picked else None
 
@@ -2120,6 +2167,8 @@ def _order_params(product, amount):
         if amt < 1 or amt > 100000:
             raise ValueError("充值金额需在 1 ~ 100000 元之间")
         return "wallet", "钱包充值", amt, amt, 0, None
+    if PRODUCTION:
+        raise ValueError("生产环境暂未开通套餐购买，请选择钱包充值")
     p = PRODUCTS.get(product)
     if not p:
         raise ValueError("未知商品")
@@ -2363,8 +2412,9 @@ def overview_payload(uid):
         norders = DB.one("SELECT COUNT(*) AS c FROM orders WHERE user_id=? AND status='paid'", (uid,))["c"]
         mspent = member_spent(uid) if sub else None
         ms = models_all()
-        gs = groups_all()
-        dash = dashboard_payload(uid, u, sub, rows, ms, gs)
+        visible = models_with_capability(ms)
+        gs = [g for g in groups_all() if any(m["group_id"] == g["id"] for m in visible)]
+        dash = dashboard_payload(uid, u, sub, rows, ms, groups_all())
     ok_rows = [r for r in rows if r["ok"]]
     total_cost = sum(r["charged"] or 0 for r in ok_rows)
     list_total = sum(r["list_cost"] or 0 for r in ok_rows)
@@ -2382,11 +2432,12 @@ def overview_payload(uid):
         "cache_tokens": sum(r["cache_read"] or 0 for r in ok_rows),
         "active_keys": nkeys,
         "paid_orders": norders,
-        "dash": dash,
         "plans": plans,
-        "groups": groups_all(),
-        "models": [model_public(m) for m in models_all()],
-        "products": PRODUCTS,
+        "groups": gs,
+        "models": visible,
+        "production": PRODUCTION,
+        "products": public_products(),
+        "dash": {**dash, "models_count": len(visible), "groups_count": len(gs)},
         "methods": METHOD_NAMES,
     }
 
@@ -2436,7 +2487,12 @@ class Handler(BaseHTTPRequestHandler):
             return send(self, 200, {"base_url": PUBLIC_BASE_URL,
                                     "api_base": PUBLIC_BASE_URL + "/v1",
                                     "console_url": PUBLIC_BASE_URL + "/console",
-                                    "currency": CURRENCY})
+                                    "currency": CURRENCY,
+                                    "production": PRODUCTION,
+                                    "signup_bonus": SIGNUP_BONUS,
+                                    "voucher_bonus": VOUCHER_BONUS,
+                                    "products": public_products(),
+                                    "models_url": PUBLIC_BASE_URL + "/v1/models"})
 
         # ---- 备份导出（P0-2：独立凭据、无默认值、只走授权头、缺配置拒绝）
         if path == "/api/backup/export":
@@ -2486,15 +2542,17 @@ class Handler(BaseHTTPRequestHandler):
 
         # P4 公开定价页数据（7 分组双价，无需登录）
         if path == "/api/pricing":
-            return send(self, 200, {"groups": PRICING_GROUPS,
+            return send(self, 200, {"groups": public_pricing_groups() if PRODUCTION else PRICING_GROUPS,
                                     "currency": "CNY", "unit": "元 / 百万 token",
-                                    "source": "REA 逆向 heyroute.ai 定价结构"})
+                                    "production": PRODUCTION,
+                                    "source": "live_catalog" if PRODUCTION else "reference_prototype"})
 
         # 落地页公开拉价目（无登录）
         if path == "/api/overview" and not auth_user(self):
             with LOCK:
                 return send(self, 200, {"public": True,
-                                        "models": [model_public(m) for m in models_all()]})
+                                        "production": PRODUCTION,
+                                        "models": models_with_capability(models_all())})
 
         # 余额查询 API（API Key 鉴权，须放在登录守卫之前）
         if path in ("/v1/dashboard/billing/subscription", "/v1/dashboard/billing/usage",
@@ -2583,6 +2641,8 @@ class Handler(BaseHTTPRequestHandler):
                     "/api/analytics", "/api/marketing/dashboard", "/api/agent-ops",
                     "/api/deployment", "/api/edge-pool", "/api/service-status",
                     "/api/support/admin/conversations"):
+            if PRODUCTION:
+                return send(self, 503, api_error("原型运营记录未接入生产服务，当前不可用", "PROTOTYPE_ONLY"))
             tmap = {"/api/enterprise/customers":"customer", "/api/enterprise/credits":"enterprise_credit",
                     "/api/enterprise/logs":"enterprise_log", "/api/enterprise/usage":"enterprise_usage",
                     "/api/enterprise/bills":"enterprise_bill", "/api/enterprise/quote":"quote",
@@ -2605,14 +2665,20 @@ class Handler(BaseHTTPRequestHandler):
 
         # ---- P6 渠道深度：路由 / 上游 / Key 池
         if path == "/api/channel/routing":
+            if PRODUCTION:
+                return send(self, 503, api_error("原型渠道配置未接入生产路由，当前不可用", "PROTOTYPE_ONLY"))
             with LOCK:
                 rows = DB.query("SELECT id,name,match_model,upstream_id,enabled,priority,created FROM channel_routes WHERE user_id=? ORDER BY priority DESC,created DESC",(uid,))
             return send(self, 200, {"routes": [dict(r) for r in rows]})
         if path == "/api/channel/upstream":
+            if PRODUCTION:
+                return send(self, 503, api_error("原型渠道配置未接入生产路由，当前不可用", "PROTOTYPE_ONLY"))
             with LOCK:
                 rows = DB.query("SELECT id,name,base_url,group_id,status,latency_ms,created FROM upstreams WHERE user_id=? ORDER BY created DESC",(uid,))
             return send(self, 200, {"upstreams": [dict(r) for r in rows]})
         if path == "/api/channel/key-pools":
+            if PRODUCTION:
+                return send(self, 503, api_error("原型渠道配置未接入生产路由，当前不可用", "PROTOTYPE_ONLY"))
             with LOCK:
                 rows = DB.query("SELECT * FROM key_pools WHERE user_id=? ORDER BY created DESC",(uid,))
             return send(self, 200, {"pools": [dict(r) for r in rows]})
@@ -2880,7 +2946,7 @@ class Handler(BaseHTTPRequestHandler):
                 DB.execute("INSERT INTO captchas(id,challenge,answer,used,expires,created) VALUES(?,?,?,0,?,?)",
                            (cid, "%d + %d" % (a, b), str(a + b), now_ts() + 300, now_ts()))
             return send(self, 200, {"challenge_id": cid, "question": "%d + %d = ?" % (a, b),
-                                    "expires_in": 300, "notice": "本地演示验证码：请计算题目答案"})
+                                    "expires_in": 300, "notice": "请计算题目答案后继续；验证码 5 分钟内有效。"})
 
         if path == "/api/registration-captcha/verify":
             cid = str(body.get("challenge_id") or "")
@@ -3366,6 +3432,8 @@ class Handler(BaseHTTPRequestHandler):
                 "/api/agent-ops","/api/deployment","/api/edge-pool","/api/service-status",
                 "/api/support/admin/conversations"):
             if is_sub: return send(self,403,api_error("子账户不能管理企业/运营数据","SUB_ACCOUNT_FORBIDDEN"))
+            if PRODUCTION:
+                return send(self, 503, api_error("原型运营记录未接入生产服务，当前不可用", "PROTOTYPE_ONLY"))
             tmap={"/api/enterprise/customers":"customer","/api/enterprise/credits":"enterprise_credit",
                   "/api/enterprise/logs":"enterprise_log","/api/enterprise/usage":"enterprise_usage",
                   "/api/enterprise/bills":"enterprise_bill","/api/enterprise/quote":"quote",
@@ -3390,6 +3458,8 @@ class Handler(BaseHTTPRequestHandler):
 
         # ---- P6 渠道路由 / 上游 / Key 池 管理
         if path in ("/api/channel/routing", "/api/channel/upstream", "/api/channel/key-pools"):
+            if PRODUCTION:
+                return send(self, 503, api_error("原型渠道配置未接入生产路由，当前不可用", "PROTOTYPE_ONLY"))
             if is_sub:
                 return send(self, 403, api_error("子账户不能管理渠道", "SUB_ACCOUNT_FORBIDDEN"))
             action = str(body.get("action") or "add")
@@ -3511,6 +3581,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/token/batch/keys":
             if is_sub:
                 return send(self, 403, api_error("子账户不能批量创建 Key", "SUB_ACCOUNT_FORBIDDEN"))
+            if PRODUCTION:
+                return send(self, 503, api_error("原型批量建 Key 暂未开放，请在控制台逐枚创建", "PROTOTYPE_ONLY"))
             try:
                 count = max(1, min(20, int(body.get("count") or 5)))
             except (TypeError, ValueError):
@@ -3535,6 +3607,8 @@ class Handler(BaseHTTPRequestHandler):
             gid = str(body.get("group_id") or "standard")
             if not group_by_id(gid):
                 return send(self, 400, api_error("分组不存在", "BAD_GROUP"))
+            if PRODUCTION and not any(m["group_id"] == gid for m in available_raw_models()):
+                return send(self, 400, api_error("当前分组暂无可调用的上游模型", "GROUP_UNAVAILABLE"))
             try:
                 quota = parse_quota(body.get("quota"))
                 expires = parse_expires(body.get("expires"))
@@ -3563,6 +3637,8 @@ class Handler(BaseHTTPRequestHandler):
                 gid = str(body.get("group_id") or k.get("group_id") or "standard")
                 if not group_by_id(gid):
                     return send(self, 400, api_error("分组不存在", "BAD_GROUP"))
+                if PRODUCTION and not any(m["group_id"] == gid for m in available_raw_models()):
+                    return send(self, 400, api_error("当前分组暂无可调用的上游模型", "GROUP_UNAVAILABLE"))
                 try:
                     quota = parse_quota(body["quota"]) if "quota" in body else k.get("quota")
                     expires = parse_expires(body["expires"]) if "expires" in body else k.get("expires")
@@ -3615,6 +3691,8 @@ class Handler(BaseHTTPRequestHandler):
 
         # ---- 发票（原型：提交即开票，返回票据记录供打印）
         if path == "/api/invoice":
+            if PRODUCTION:
+                return send(self, 503, api_error("生产暂未接入真实开票服务", "INVOICE_UNAVAILABLE"))
             oid = str(body.get("order_id") or "")
             title = str(body.get("title") or "").strip()[:80]
             tax_no = str(body.get("tax_no") or "").strip()[:40]

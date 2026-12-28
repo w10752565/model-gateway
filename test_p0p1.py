@@ -187,7 +187,7 @@ def main():
         check({"charged", "breakdown", "layers", "request_id"} <= cols_u, "旧库 usage 自动补列")
         groups = db_rows(db, "SELECT * FROM groups ORDER BY sort")
         models = db_rows(db, "SELECT * FROM models")
-        check(len(groups) == 5 and len(models) == 14, "分组 5 个(含free) / 模型 14 个已种入(含1017/4.1)", (len(groups), len(models)))
+        check(len(groups) == 5 and len(models) == 16, "分组 5 个(含free) / 模型 16 个已种入(含1017/4.1/GLM-5.3-Flash)", (len(groups), len(models)))
 
         print("== 2. 注册 / 登录 / 目录 / 双价 ==")
         st, js, _ = cl.post("/api/auth/register", {"email": "a@test.com", "password": "pass123", "password2": "pass123"})
@@ -197,7 +197,7 @@ def main():
         uid_a = js["user"]["id"]
         st, js, _ = cl.get("/api/overview", token=tok_a)
         ov = js
-        check(st == 200 and len(ov["models"]) == 14, "overview 返回 14 模型")
+        check(st == 200 and len(ov["models"]) == 16, "overview 返回 16 模型")
         check(next(g["pct"] for g in ov["groups"] if g["id"]=="standard") == 0.5, "标准分组 pct=0.5")
         ds = next(m for m in ov["models"] if m["id"] == "deepseek-chat")
         check(abs(ds["price_in"] - 1.0) < 1e-9 and abs(ds["price_out"] - 4.0) < 1e-9 and ds["list_in"] == 2.0,
@@ -209,7 +209,7 @@ def main():
               "注册送 ¥8 体验券")
         # 公开 overview（落地页）
         st, js, _ = cl.get("/api/overview")
-        check(st == 200 and len(js.get("models", [])) == 14, "未登录 overview 返回公开价目（落地页可用）")
+        check(st == 200 and len(js.get("models", [])) == 16, "未登录 overview 返回公开价目（落地页可用）")
         # 未登录受保护接口仍 401
         st, js, _ = cl.get("/api/keys")
         check(st == 401, "未登录 /api/keys → 401")
@@ -225,7 +225,8 @@ def main():
         st, js, _ = cl.get("/v1/models", key=k_a)
         check(st == 200 and sorted(m["id"] for m in js["data"]) == sorted(
             ["deepseek-chat", "glm-4-plus", "qwen-plus", "moonshot-v1-8k",
-             "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash"]), "标准 Key 的 /v1/models 列标准分组 6 个(含1017)")
+             "deepseek-v4.1-flash-1017", "deepseek-v4.1-flash",
+             "GLM-5.3-Flash", "glm-5.3-flash"]), "标准 Key 的 /v1/models 列标准分组 8 个(含1017/GLM-5.3-Flash)")
 
         print("== 4. 分项计费（单轮写缓存 × 分组折扣） ==")
         content = "a" * 100
@@ -481,7 +482,7 @@ def main():
         tabs = js.get("tables", {})
         check(st == 200 and all(t in tabs for t in ["groups", "models", "plans", "orders", "invoices", "api_keys"]),
               "备份导出含全部新表")
-        check(len(tabs["models"]) == 14 and len(tabs["orders"]) >= 3, "备份内模型/订单行数正常")
+        check(len(tabs["models"]) == 16 and len(tabs["orders"]) >= 3, "备份内模型/订单行数正常")
         st, body, _ = cl.get("/console")
         check(st == 200 and "用量日志" in body and "充值 / 账单" in body, "控制台页面可访问且含新模块")
         st, body, _ = cl.get("/")
