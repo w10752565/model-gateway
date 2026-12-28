@@ -45,7 +45,7 @@
   .row a,.foot a{color:var(--brand);font-size:12.5px;cursor:pointer;text-decoration:none}
   .row a:hover,.foot a:hover{text-decoration:underline}
   .foot{text-align:center;margin-top:20px;color:var(--dim);font-size:12.5px}
-  .bonus{background:rgba(34,197,94,.1);border:1px solid rgba(34,197,94,.3);color:var(--ok);
+  .bonus{background:rgba(79,124,255,.08);border:1px solid rgba(79,124,255,.28);color:#8ea8ff;
     border-radius:9px;padding:10px 12px;font-size:12.5px;text-align:center;margin-bottom:18px}
   .code-box{background:#070b14;border:1px dashed var(--brand);border-radius:10px;padding:14px;
     text-align:center;margin:14px 0}
@@ -75,15 +75,23 @@
       <button class="btn btn-primary" onclick="doLogin()">登录</button>
     </div>
 
-    <!-- 注册模式 -->
+    <!-- 注册模式：只需 邮箱 + 密码，注册后向邮箱发送验证邮件 -->
     <div id="paneReg" style="display:none">
-      <div class="bonus" id="regBonus">🎁 新用户注册即送 ¥88.00 体验金，够跑通一次完整调用</div>
+      <div class="bonus" id="regBonus">只需邮箱和密码；注册后向你的邮箱发送一封验证邮件，验证后即可使用全部功能</div>
       <div class="bonus" id="inviteNote" style="display:none;border-color:rgba(79,124,255,.4);color:#8ea8ff;background:rgba(79,124,255,.1)"></div>
-      <div class="field"><label>邮箱</label><input type="email" id="regEmail" placeholder="you@example.com" autocomplete="email"></div>
-      <div class="field"><label>用户名（可选）</label><input type="text" id="regUsername" placeholder="英文/数字，可留空" autocomplete="username" onblur="checkUsername()"><span id="unHint" class="hint"></span></div>
-      <div class="field"><label>密码</label><input type="password" id="regPw" placeholder="至少 6 位" autocomplete="new-password"></div>
-      <div class="field"><label>确认密码</label><input type="password" id="regPw2" placeholder="再输入一次密码" autocomplete="new-password"></div>
-      <button class="btn btn-primary" onclick="doRegister()">注册并登录</button>
+      <div id="regForm">
+        <div class="field"><label>邮箱</label><input type="email" id="regEmail" placeholder="you@example.com" autocomplete="email"></div>
+        <div class="field"><label>密码</label><input type="password" id="regPw" placeholder="至少 6 位" autocomplete="new-password"></div>
+        <button class="btn btn-primary" onclick="doRegister()">注册并登录</button>
+      </div>
+      <!-- 注册成功后的邮箱验证面板 -->
+      <div id="regVerify" style="display:none">
+        <div class="step" id="verifyStep">验证邮件已发送。查收邮件，输入其中的 6 位验证码（或直接点邮件里的链接）完成验证。</div>
+        <div class="field"><label>邮箱验证码（24 小时内有效）</label><input type="text" id="verifyCode" placeholder="6 位数字" maxlength="6" inputmode="numeric"></div>
+        <button class="btn btn-primary" onclick="doVerify()">完成验证</button>
+        <button class="btn btn-ghost" onclick="location.href='/console'">先去控制台逛逛</button>
+        <div class="hint" style="margin-top:10px">没收到？检查垃圾箱，或稍后到控制台「账户设置」重新发送。</div>
+      </div>
     </div>
 
     <!-- 找回密码模式 -->
@@ -108,7 +116,7 @@
 </div>
 <script>
 let mode='login';
-// 邀请 / 推广归因参数（注册时随请求提交，一经注册锁定）
+// 邀请 / 推广归因参数（注册时随请求提交，一经注册锁定）；?verify=&email= 为邮件一键验证入口
 const QS=new URLSearchParams(location.search);
 const INVITE=(QS.get('invite')||'').trim();
 const REF=(QS.get('ref')||'').trim();
@@ -119,7 +127,7 @@ function applyEntryParams(){
     box.style.display='block';
     if(INVITE){
       box.textContent='团队邀请：注册后成为子账户，由主账号统一付费；不能充值 / 买套餐 / 兑换 / 参与推广';
-      document.getElementById('regBonus').textContent='子账户不赠送体验金 / 体验券';
+      document.getElementById('regBonus').textContent='子账户由主账号统一付费，无需邮箱验证';
     }else{
       box.textContent='推广注册：你通过推广码 '+REF+' 的邀请链接注册';
     }
@@ -136,7 +144,7 @@ function switchMode(m){
   document.getElementById('paneForgot').style.display=(m==='forgot')?'':'none';
   const cfg={
     login:['欢迎回来','登录后管理你的 API Key 与用量'],
-    reg:['创建账号','30 秒注册，立刻领体验金开跑'],
+    reg:['创建账号','填邮箱和密码，两步完成；验证邮件直达你的邮箱'],
     forgot:['找回密码','用邮箱重置码重设你的密码']
   };
   document.getElementById('title').textContent=cfg[m][0];
@@ -147,7 +155,7 @@ function switchMode(m){
   }
 }
 async function post(path,body){
-  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+  let r;try{r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body||{})});}catch(e){return {ok:false,status:0,data:{error:{message:'网络异常，请稍后重试'}}};}
   let d={};try{d=await r.json();}catch(e){}
   return {ok:r.ok,status:r.status,data:d};
 }
@@ -162,31 +170,63 @@ async function doLogin(){
   if(data.user)localStorage.setItem('gw_user',JSON.stringify(data.user));
   setMsg('成功，正在进入控制台…','ok');location.href='/console';
 }
-async function checkUsername(){
-  const v=document.getElementById('regUsername').value.trim();const h=document.getElementById('unHint');
-  if(!v){h.textContent='';return;}
-  try{const r=await fetch('/api/user/check_username?username='+encodeURIComponent(v)).then(x=>x.json());
-    h.textContent=r.available?'✓ 用户名可用':'✗ 用户名已被占用';h.style.color=r.available?'var(--ok)':'var(--bad)';
-  }catch(e){h.textContent='';}
-}
 async function doRegister(){
   const email=document.getElementById('regEmail').value.trim();
-  const username=document.getElementById('regUsername').value.trim();
   const password=document.getElementById('regPw').value;
-  const password2=document.getElementById('regPw2').value;
-  if(!email||!password||!password2){setMsg('请填写全部字段','err');return;}
+  if(!email||!password){setMsg('请填写邮箱和密码','err');return;}
   if(password.length<6){setMsg('密码至少 6 位','err');return;}
-  if(password!==password2){setMsg('两次输入的密码不一致','err');return;}
   setMsg('注册中…','');
-  const payload={email,password,password2};
-  if(username)payload.username=username;
+  const payload={email,password};
   if(INVITE) payload.invite=INVITE;
   else if(REF) payload.ref=REF;
   const {ok,data}=await post('/api/auth/register',payload);
   if(!ok){setMsg(data.error?.message||'注册失败','err');return;}
   localStorage.removeItem('gw_cache');localStorage.setItem('gw_token',data.token);
   if(data.user)localStorage.setItem('gw_user',JSON.stringify(data.user));
-  setMsg('成功，正在进入控制台…','ok');location.href='/console';
+  // 子账户（团队邀请）无需邮箱验证，直接进控制台
+  if(data.user&&data.user.is_sub){setMsg('已加入团队，正在进入控制台…','ok');setTimeout(()=>location.href='/console',900);return;}
+  const sent=data.verify&&data.verify.sent;
+  document.getElementById('regForm').style.display='none';
+  document.getElementById('regVerify').style.display='';
+  document.getElementById('verifyStep').textContent = sent
+    ? '验证邮件已发送到 '+email+'。查收邮件，输入其中的 6 位验证码（或直接点邮件里的链接）完成验证。'
+    : '注册成功！但验证邮件暂时发送失败，请稍后到控制台「账户设置」重新发送，再回来输入验证码。';
+  setMsg('注册成功！','ok');
+}
+async function doVerify(){
+  const email=QS.get('email')||document.getElementById('regEmail').value.trim();
+  const code=(document.getElementById('verifyCode')||{value:''}).value.trim();
+  if(!code||code.length!==6){setMsg('请输入邮件中的 6 位验证码','err');return;}
+  setMsg('验证中…','');
+  const r=await fetch('/api/auth/verify?email='+encodeURIComponent(email)+'&code='+encodeURIComponent(code));
+  let d={};try{d=await r.json();}catch(e){}
+  if(!r.ok){setMsg(d.error?.message||'验证失败，请核对验证码','err');return;}
+  setMsg(d.notice||'邮箱验证成功！','ok');
+  document.getElementById('verifyStep').textContent='✓ 邮箱验证成功！签到、兑换等功能已可用；充值到账后即可调用全部可用模型。';
+  document.getElementById('verifyCode').disabled=true;
+  setTimeout(()=>{location.href='/console';},1200);
+}
+// 邮件链接一键验证：/login?verify=CODE&email=xxx
+async function autoVerifyFromLink(){
+  const code=QS.get('verify')||'';
+  const email=(QS.get('email')||'').trim();
+  if(!code||!email)return;
+  switchMode('reg');
+  document.getElementById('regForm').style.display='none';
+  document.getElementById('regVerify').style.display='';
+  document.getElementById('verifyCode').value=code;
+  document.getElementById('regEmail').value=email;
+  setMsg('正在通过邮件链接验证…','');
+  const r=await fetch('/api/auth/verify?email='+encodeURIComponent(email)+'&code='+encodeURIComponent(code));
+  let d={};try{d=await r.json();}catch(e){}
+  if(r.ok){
+    setMsg(d.notice||'邮箱验证成功！','ok');
+    document.getElementById('verifyStep').textContent='✓ 邮箱验证成功！签到、兑换等功能已可用；充值到账后即可调用全部可用模型。';
+    document.getElementById('verifyCode').disabled=true;
+    if(localStorage.getItem('gw_token'))setTimeout(()=>{location.href='/console';},1200);
+  }else{
+    setMsg(d.error?.message||'验证失败，请手动输入验证码','err');
+  }
 }
 async function doForgotSend(){
   const email=document.getElementById('forgotEmail').value.trim();
@@ -230,12 +270,28 @@ async function doReset(){
 document.addEventListener('keydown',e=>{
   if(e.key!=='Enter')return;
   if(mode==='login')doLogin();
-  else if(mode==='reg')doRegister();
+  else if(mode==='reg'){
+    if(document.getElementById('regVerify').style.display!=='none')doVerify();
+    else doRegister();
+  }
   else if(mode==='forgot'&&document.getElementById('codeArea').style.display!=='none')doReset();
   else if(mode==='forgot')doForgotSend();
 });
-if(INVITE||REF) applyEntryParams();
-if(localStorage.getItem('gw_token')&&!INVITE&&!REF)location.href='/console';
+async function applySiteConfig(){
+  try{
+    const r=await fetch('/api/public/config');if(!r.ok)return;
+    const c=await r.json();
+    if(c.production){
+      document.getElementById('regBonus').textContent='注册只需邮箱和密码；我们会向你的邮箱发送验证邮件，充值到账后即可调用真实模型。';
+    }else if(c.signup_bonus>0 || c.voucher_bonus>0){
+      document.getElementById('regBonus').textContent='演示环境注册奖励：'+[c.signup_bonus>0?`¥${c.signup_bonus} 体验金`:'',c.voucher_bonus>0?`¥${c.voucher_bonus} 体验券`:''] .filter(Boolean).join(' + ')+'（以实际到账为准）';
+    }
+  }catch(e){}
+}
+applySiteConfig();
+autoVerifyFromLink();
+if(!INVITE&&!REF&&!QS.get('verify'))applyEntryParams();
+if(localStorage.getItem('gw_token')&&!INVITE&&!REF&&!QS.get('verify'))location.href='/console';
 </script>
 </body>
 </html>

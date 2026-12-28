@@ -38,12 +38,12 @@ const CATS=[
   ]},
   {id:'api',name:'API 参考',arts:[
     {t:'API 概览：地址 / Key / 协议',page:'/clients'},
-    {t:'OpenAI 兼容接口',page:'/clients'},
-    {t:'Anthropic 兼容接口',page:'/clients'},
-    {t:'Gemini 原生接口',page:'/clients'},
-    {t:'图片与视频接口',page:'/clients'},
-    {t:'模型名称与别名',page:'/pricing'},
-    {t:'用量字段与计费说明',page:'/console'},
+    {t:'OpenAI 兼容接口（/v1/chat/completions）',page:'/clients'},
+    {t:'Anthropic 兼容接口（/v1/messages，以可用模型为准）',page:'/clients'},
+    {t:'Gemini 接口（/v1beta，以可用模型为准）',page:'/clients'},
+    {t:'图片与视频接口（生产环境不开放模拟能力）',page:'/pricing'},
+    {t:'模型名称与可用性（/v1/models，需 API Key）',page:'/clients'},
+    {t:'用量字段与计费说明（控制台使用日志）',page:'/console'},
     {t:'流式输出与超时',page:'/clients'},
     {t:'缓存命中与省钱技巧',page:'/pricing'}
   ]},

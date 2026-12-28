@@ -304,6 +304,13 @@ https://model-gateway.onrender.com
 - 账本分流：普通钱包订单入 `users.balance`；人民币钱包订单入 `rmb_wallet.balance`，互不混淆。
 - 每次核销写 `verify_audits`：订单号、操作人 `operator`、交易凭据引用 `payment_ref`、金额、时间。
 
+### 注册与邮箱验证（2026-12-28）
+- 注册表单精简为「邮箱 + 密码」两个输入框：去掉用户名、确认密码、算术验证码（验证码端点保留，带了 token 仍严格校验，可选）。
+- 生产模式注册后即向邮箱发送验证邮件：6 位验证码（24 小时有效，最多 5 次尝试）+ 一键链接 `/login?verify=<code>&email=<email>`；重复点击链接幂等返回。
+- SMTP 未配置/发送失败时 fail-closed：不留可用验证码，注册响应如实告知，用户可在控制台「账户设置」重发（`POST /api/auth/resend-verification`，限 3 次/5 分钟）。
+- 生产模式下未验证邮箱不能每日签到（`EMAIL_NOT_VERIFIED`），关闭"零门槛批量薅签到余额"的口子；验证后恢复。
+- 相关端点：`GET /api/auth/verify`、`POST /api/auth/resend-verification`；验收见 `test_email_verify.py`（20 项）与 `test_p0_captcha.py`（新语义 15 项）。
+
 ### 备份（凭据只走请求头）
 - `backup_db.py` 在线备份从环境变量读 `BACKUP_TOKEN`，通过 `X-Backup-Token` 请求头调用 `/api/backup/export`；**URL 不再带 token**，源码无默认值。
 - 服务端 `/api/backup/export` 只认 `X-Backup-Token` 头，旧 `?token=` 查询参数一律 401；`BACKUP_TOKEN` 未配置则 503。

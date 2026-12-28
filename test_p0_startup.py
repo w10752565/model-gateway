@@ -27,7 +27,7 @@ def try_start(extra_env, expect_ok, name, timeout=3):
     env["PYTHONUNBUFFERED"] = "1"
     env.update(extra_env)
     p = subprocess.Popen([sys.executable, "server.py"], cwd=tmp, env=env,
-                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
     try:
         out, _ = p.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:

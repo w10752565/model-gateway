@@ -11,4 +11,13 @@ __pycache__/
 .env
 .venv/
 venv/
+
+# 凭据 / 上传工具临时产物（绝不入库）
+.gh_pat
+.blobs.json
+.new_sha
+.neon_session
+mail_config.json
+_github_only_backup/
+*.log
 .neon_session

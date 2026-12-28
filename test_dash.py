@@ -48,7 +48,7 @@ def main():
         check(D.get("percentile") is None, "无调用时不做排名")
         check([m["days"] for m in D.get("milestones", [])] == [5, 10, 15]
               and not any(m["done"] for m in D["milestones"]), "连续活跃里程碑 5/10/15 均未达成")
-        check(D.get("models_count") == 12 and D.get("groups_count") == 4, "看板带模型数/分组数")
+        check(D.get("models_count") == len(ov.get("models", [])) and D.get("groups_count") == len(ov.get("groups", [])), "看板模型数/分组数与实际展示一致")
 
         print("== 2. 两次成功调用 + 一次失败：KPI / 成本 / 精度 ==")
         st, js, _ = cl.post("/api/key/create", {"name": "k1"}, token=tok_a)

@@ -183,16 +183,16 @@
 <header class="hero"><div class="grid-lines"></div><div class="wrap">
   <span class="badge reveal">🚀 统一接口 · 多模型聚合网关</span>
   <h1 class="reveal" data-d="1">一个 Key，<span class="grad">接通所有大模型</span></h1>
-  <p class="sub reveal" data-d="2">换掉 Base URL 就能调用 99+ 工具与主流模型。价格公开透明、按量计费，三步接入，两分钟跑通第一次调用。</p>
+  <p class="sub reveal" data-d="2">一个网关地址接入可用模型。价格公开透明、按量计费，创建 API Key 后即可开始调用。</p>
   <div class="hero-cta reveal" data-d="3">
-    <a href="/login" class="btn btn-primary">免费开始 · 领体验金</a>
+    <a href="/login" class="btn btn-primary">注册 / 登录</a>
     <a href="#start" class="btn btn-ghost">查看接入文档</a>
   </div>
   <div class="stat-row reveal" data-d="4">
-    <div class="stat"><div class="n" data-count="99" data-suffix="+">0+</div><div class="l">兼容工具与模型</div></div>
-    <div class="stat"><div class="n c" data-count="2" data-suffix=" min">0 min</div><div class="l">首次调用耗时</div></div>
-    <div class="stat"><div class="n" data-count="5" data-suffix=" 折">0 折</div><div class="l">公开折扣价起</div></div>
-    <div class="stat"><div class="n c" data-count="1" data-suffix=" 个">0 个</div><div class="l">Key 通用所有模型</div></div>
+    <div class="stat"><div class="n" id="countModels">—</div><div class="l">当前可用模型</div></div>
+    <div class="stat"><div class="n c" id="idxMode">—</div><div class="l">服务状态</div></div>
+    <div class="stat"><div class="n" id="idxPercent">—</div><div class="l">标准分组折扣</div></div>
+    <div class="stat"><div class="n c">按量计费</div><div class="l">以控制台账单为准</div></div>
   </div>
 </div></header>
 
@@ -204,7 +204,7 @@
     <div class="feat reveal" data-d="1"><div class="ic">🔑</div><h3>一个 Key 换 Base URL</h3>
       <p>不用为每个供应商单独注册、单独对接。改一行 Base URL，原来的 SDK 继续用。</p></div>
     <div class="feat reveal" data-d="2"><div class="ic">💰</div><h3>价格公开打折扣</h3>
-      <p>把大模型价格摆到台面上，明码标价、按量计费，比官方渠道最高省 50%。</p></div>
+      <p>把模型价格摆到台面上，按量计费。实际价格和可用模型以价格页与控制台为准。</p></div>
     <div class="feat reveal" data-d="3"><div class="ic">⚡</div><h3>三步接入 2 分钟跑通</h3>
       <p>注册 → 建 Key → 换地址。最少的代码改动，最快的首次调用验证。</p></div>
   </div>
@@ -213,7 +213,7 @@
 <section id="pricing"><div class="wrap">
   <div class="sec-tag reveal">PRICING</div>
   <h2 class="title reveal">明码标价，省多少自己算</h2>
-  <p class="lead reveal">单位：元 / 百万 Token。售价即结算价，历史账单不因改价重算。</p>
+  <p class="lead reveal">单位：元 / 百万 Token。展示当前可用模型的公开价目；实际扣费以控制台账单为准。</p>
   <div class="price-wrap reveal"><table>
     <thead><tr><th>模型</th><th>供应商</th><th>官方价(入/出)</th><th>本站价(入/出)</th><th>省</th></tr></thead>
     <tbody id="priceBody"></tbody>
@@ -249,12 +249,11 @@
 
 <section><div class="wrap"><div class="bottom-cta reveal">
   <h2>现在就开始，让你的调用更省钱</h2>
-  <p>本地原型已内置体验金，可直接创建 Key 跑通完整链路。</p>
+  <p id="idxNext">注册账号，创建 API Key，充值到账后按用量付费。</p>
   <a href="/console" class="btn btn-primary" style="padding:14px 32px;font-size:15px">进入控制台</a>
 </div></div></section>
 
-<footer><div class="wrap">AI 模型聚合网关 · 本地原型 ｜ 所有模型调用为本地模拟，不连真实模型、不扣真实资金</div></footer>
-<div class="proto-flag">● 本地原型模式 · 模拟数据</div>
+<footer><div class="wrap" id="footerNote">AI 模型聚合网关 · 按量计费 ｜ 注册并创建 Key 后使用，请查阅 <a href="/pricing" style="color:var(--cyan)">价格与计费说明</a> · <a href="/terms" style="color:var(--cyan)">用户协议</a></div></footer>
 <div class="cursor-glow" id="cursorGlow"></div>
 
 <script src="/app.js"></script>
@@ -274,20 +273,33 @@
     '      "messages":[{"role":"user","content":"你好"}]}\'';
   const ov = await fetch('/api/overview').then(r=>r.json()).catch(()=>({models:[]}));
   const models = ov.models || [];
+  const pricing=await fetch('/api/pricing').then(r=>r.json()).catch(()=>null);
+  const standard=pricing && (pricing.groups||[]).find(g=>g.id==='standard');
+  document.getElementById('countModels').textContent=models.length || '—';
+  document.getElementById('idxMode').textContent=ov.production?'正式服务':'演示环境';
+  document.getElementById('idxPercent').textContent=standard?Number((standard.pct*100).toFixed(1))+'%':'—';
+  const sample=models[0];
+  if(sample && idxCurl) idxCurl.textContent=idxCurl.textContent.replaceAll('deepseek-v4.1-flash-1017',sample.id);
+  if(ov.production){
+    document.getElementById('idxNext').textContent='充值到账后即可调用当前可用模型，具体以控制台账单为准。';
+  }else if(cfg && (cfg.signup_bonus>0 || cfg.voucher_bonus>0)){
+    document.getElementById('idxNext').textContent='当前为演示环境，注册奖励以登录页为准。';
+  }
+  if(!ov.production) document.getElementById('footerNote').textContent='AI 模型聚合网关 · 本地演示环境 ｜ 未接真实上游的模型只返回模拟文本，不扣真实费用';
   const tb = document.getElementById('priceBody');
   tb.innerHTML = models.map(m=>{
-    const sin = (1-m.price_in/m.official_in)*100, sout=(1-m.price_out/m.official_out)*100;
+    const sin = m.official_in ? (1-m.price_in/m.official_in)*100 : null, sout=m.official_out ? (1-m.price_out/m.official_out)*100 : null;
     return `<tr><td><span class="model-tag">${m.name}</span></td><td style="color:var(--sub)">${m.vendor}</td>
       <td>${m.official_in} / ${m.official_out}</td><td><b>${m.price_in} / ${m.price_out}</b></td>
-      <td class="save">省 ${sin.toFixed(0)}% / ${sout.toFixed(0)}%</td></tr>`;
+      <td class="save">${sin!==null&&sout!==null?`省 ${sin.toFixed(0)}% / ${sout.toFixed(0)}%`:'以标价为准'}</td></tr>`;
   }).join('');
   const sel = document.getElementById('calcModel');
   sel.innerHTML = models.map(m=>`<option value="${m.id}">${m.name}</option>`).join('');
   function calc(){
     const m = models.find(x=>x.id===sel.value); if(!m) return;
     const din=+document.getElementById('inTok').value*1e6, dout=+document.getElementById('outTok').value*1e6;
-    const official=(din*m.official_in+dout*m.official_out)/1e6/1e6*30;
-    const ours=(din*m.price_in+dout*m.price_out)/1e6/1e6*30;
+    const official=(din*m.official_in+dout*m.official_out)/1e6*30;
+    const ours=(din*m.price_in+dout*m.price_out)/1e6*30;
     document.getElementById('saveNum').textContent='¥'+((official-ours)).toFixed(2);
   }
   ['inTok','outTok','calcModel'].forEach(id=>document.getElementById(id).addEventListener('input',calc));
@@ -297,6 +309,7 @@
     saveEl.classList.remove('pulse'); void saveEl.offsetWidth; saveEl.classList.add('pulse');
   }));
   calc();
+  if(!models.length) tb.innerHTML='<tr><td colspan="5">暂无可展示的可用模型，请登录控制台确认当前模型列表。</td></tr>';
 })();
 
 // ===== 动效系统（纯原生 JS，无第三方库/素材）=====

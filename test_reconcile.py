@@ -63,7 +63,8 @@ def main():
     # 逐笔：成本 >= 实扣（负毛利），列出每笔差额
     per_diff = [round(r[5]-r[4], 6) for r in ROWS14]
     check(all(d >= 0 for d in per_diff), "14 笔逐笔均为负毛利(成本≥实扣)")
-    check(sum(per_diff) == 0.184893, "逐笔差额合计=0.184893", round(sum(per_diff),6))
+    # 逐笔浮点求和存在 1e-15 级误差，用容差比较（口径见 reconcile.py MONEY_DP=8）
+    check(abs(sum(per_diff) - 0.184893) < 1e-6, "逐笔差额合计=0.184893", round(sum(per_diff), 6))
     # 逐笔打印差异（用户要求"列出逐笔差异"）
     print("  逐笔差额(成本-实扣)：")
     for r, d in zip(ROWS14, per_diff):

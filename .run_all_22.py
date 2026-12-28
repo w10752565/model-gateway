@@ -8,7 +8,9 @@ for t in tests:
     cmd = [sys.executable, t]
     t0 = time.time()
     try:
-        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, timeout=240)
+        env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        r = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", env=env, timeout=240)
         out = (r.stdout or "") + (r.stderr or "")
         # 只从"结果"汇总行取 PASS/FAIL 数字，避免逐条 PASS 行重复累加
         summary = ""

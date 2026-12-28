@@ -109,7 +109,7 @@
     <a href="/clients" style="color:var(--ink);font-weight:700">客户端接入</a>
     <a href="/docs">帮助文档</a><a href="/speedtest">线路测速</a>
   </div>
-  <a href="/login" class="btn btn-primary">免费注册</a>
+  <a href="/login" class="btn btn-primary">注册 / 登录</a>
 </div></nav>
 
 <header class="hero"><div class="wrap">
@@ -124,6 +124,7 @@
     <h2>🔑 通用配置（所有客户端都用这三个值）</h2>
     <div class="kv"><span class="k">Base URL / API 地址</span><div class="val"><span id="vBase">加载中…</span><button class="copy" data-copy="vBase">复制</button></div></div>
     <div class="kv"><span class="k">API Key</span><div class="val"><span id="vKey">在控制台创建后复制（sk-gw-…）</span><button class="copy" id="copyKey">复制</button></div></div>
+    <div class="kv"><span class="k">查询模型（需 Key）</span><div class="val"><a id="vModels" href="/v1/models" target="_blank" rel="noopener" style="color:var(--cyan)">/v1/models</a></div></div>
     <div class="kv"><span class="k">推荐模型</span><div class="val" style="color:var(--ink)"><div>
       <span class="modtag" id="m1">deepseek-v4.1-flash-1017</span>
       <span class="modtag" id="m2">deepseek-chat</span>
@@ -143,7 +144,7 @@
     <details><summary>Base URL 后面要不要带 /v1？</summary>
       <p>要看客户端：OpenAI 兼容类一般填到 <code>/v1</code>（客户端自己补 <code>/chat/completions</code>）；直接 curl 则要写全 <code>/v1/chat/completions</code>。下面每个客户端已按各自规则给好。</p></details>
     <details><summary>余额不足 / 402？</summary>
-      <p>先在控制台「钱包总览」充值或领体验金；注意体验券仅标准分组可用。按量扣费，历史账单不因改价重算。</p></details>
+      <p>先在控制台查看余额并按提示充值；到账后按量扣费。演示环境的注册奖励以登录页为准，实际可用模型以控制台为准。</p></details>
   </div>
 </div>
 
@@ -159,6 +160,8 @@ function paintCfg(){
   document.getElementById('vBase').textContent=CFG.api_base;
   document.getElementById('vConsole').href=CFG.console_url;
   document.getElementById('vConsole').textContent=CFG.console_url+' → API Key 管理 → 创建';
+  document.getElementById('vModels').href=CFG.models_url;
+  document.getElementById('vModels').textContent=CFG.models_url;
   // 重新渲染客户端卡片（代码里的地址占位符替换为真实值）
   renderClients();
 }
@@ -204,7 +207,7 @@ const CLIENTS=[
     steps:[
       {t:'创建 Key',d:'控制台创建 Key，复制 sk-gw-…。'},
       {t:'改配置文件',d:'编辑 ~/.codex/config.toml，指向网关。',code:'model_provider = "gw"\nmodel = "deepseek-v4.1-flash-1017"\n\n[model_providers.gw]\nname = "模型网关"\nbase_url = "{{API_BASE}}"\nenv_key = "GW_API_KEY"'},
-      {t:'设置环境变量',d:'把 Key 放进环境变量，别写进配置文件。',code:'export GW_API_KEY="sk-gw-你的Key"'},
+      {t:'设置环境变量',d:'把 Key 放进环境变量，别写进配置文件。',code:'export GW_API_KEY="sk-gw-你的Key"  # macOS / Linux\n$env:GW_API_KEY="sk-gw-你的Key"  # PowerShell'},
       {t:'运行',d:'codex 启动，发一条指令验证。'}
     ]
   },
@@ -212,7 +215,7 @@ const CLIENTS=[
     name:'Claude Code', icon:'Cl', color:'#f59e0b', sub:'Anthropic 兼容协议接入',
     steps:[
       {t:'创建 Key',d:'控制台创建 Key。'},
-      {t:'设置环境变量',d:'Claude Code 支持自定义 Anthropic 兼容地址。',code:'export ANTHROPIC_BASE_URL="{{API_BASE}}"\nexport ANTHROPIC_API_KEY="sk-gw-你的Key"\nexport ANTHROPIC_MODEL="claude-sonnet-4-5"'},
+      {t:'设置环境变量',d:'Claude Code 支持自定义 Anthropic 兼容地址；如客户端要求其他兼容变量，请按当前版本说明调整。',code:'export ANTHROPIC_BASE_URL="{{API_BASE}}"\nexport ANTHROPIC_API_KEY="sk-gw-你的Key"\nexport ANTHROPIC_MODEL="claude-sonnet-4-5"'},
       {t:'启动验证',d:'运行 claude，发消息确认走的是网关。'}
     ],
     note:'模型名要与 Key 分组匹配；claude 分组的模型需该 Key 在 claude 组。用 /v1/models 查可用列表。'

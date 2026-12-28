@@ -60,17 +60,16 @@
 </div>
 <div class="wrap">
   <div class="hero">
-    <span class="tag">按量计费 · 最低 3.5% 官方价</span>
-    <h1>一个 Key，<em>省最多 96%</em></h1>
+    <span class="tag" id="priceTag">按量计费 · 公开价目</span>
+    <h1>一个 Key，<em>按公开价目使用模型</em></h1>
     <p>OpenAI / Claude / Gemini 兼容接口，按 输入 / 缓存 / 输出 分项计价，换 Base URL 即用。</p>
     <div class="stats">
-      <div class="stat"><b>7</b><span>模型分组</span></div>
+      <div class="stat"><b id="sGroups">—</b><span>模型分组</span></div>
       <div class="stat"><b id="sModels">—</b><span>可用模型</span></div>
-      <div class="stat"><b>3.5%</b><span>最低价格</span></div>
-      <div class="stat"><b>4 种</b><span>API 协议</span></div>
+      <div class="stat"><b id="sMinPct">—</b><span>最低分组折扣</span></div>
     </div>
   </div>
-  <div class="note">⚠️ 本站为可运行原型：价格为参考结构（部分来自真实页面抓取），模型调用默认走本地模拟。配好上游 Key 后自动切真实计费。</div>
+  <div class="note" id="pricingNotice">价格随服务状态更新。模型是否可用以登录后控制台 /v1/models 返回为准。</div>
   <div class="tabs" id="tabs"></div>
   <div id="panels"></div>
   <div class="panel faq">
@@ -83,19 +82,21 @@
     <p>Key 绑定分组，只能调用所属分组内的模型；也可以在创建 Key 时进一步限制具体模型、IP、消费封顶和过期时间。</p>
   </div>
 </div>
-<footer>模型网关 · 原型演示 ｜ 数据为展示用途，不构成商业报价</footer>
+<footer>模型网关 · 价格与计费说明 ｜ 充值到账后按量扣费，实际可用模型以控制台为准</footer>
 <script>
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let G=[],cur=0;
+let G=[],cur=0,liveModels=null;
 function render(){
-  document.getElementById('sModels').textContent=G.reduce((a,g)=>a+g.models.length,0);
+  document.getElementById('sGroups').textContent=G.length;
+  document.getElementById('sModels').textContent=liveModels?liveModels.size:G.reduce((a,g)=>a+g.models.length,0);
+  document.getElementById('sMinPct').textContent=G.length?(Math.min(...G.map(g=>g.pct))*100).toFixed(1)+'%':'—';
   document.getElementById('tabs').innerHTML=G.map((g,i)=>`<button class="tab ${i===cur?'on':''}" onclick="pick(${i})">${esc(g.name)}<i>${(g.pct*100).toFixed(1)}%</i></button>`).join('');
   document.getElementById('panels').innerHTML=G.map((g,i)=>{
     if(i!==cur)return '';
     return `<div class="panel"><h2>${esc(g.name)} <span style="font-size:13px;color:var(--brand)">${(g.pct*100).toFixed(1)}% of list price</span></h2>
       <p class="desc">${esc(g.desc)}</p><p class="ep">接口 ${esc(g.endpoints)} · 单位 元 / 百万 token</p>
       <table><thead><tr><th>模型</th><th>输入 官方 / 本站</th><th>缓存读 官方 / 本站</th><th>输出 官方 / 本站</th></tr></thead><tbody>
-      ${g.models.map(m=>`<tr><td class="mono"><b>${esc(m.id)}</b></td>
+      ${g.models.map(m=>`<tr><td class="mono"><b>${esc(m.id)}</b>${liveModels?(liveModels.has(m.id)?' <small style="color:var(--brand)">当前可用</small>':' <small style="color:var(--dim)">暂不可调用</small>'):''}</td>
         <td><span class="old">¥${m.list_in}</span> / <span class="new">¥${m.price_in}</span></td>
         <td><span class="old">¥${m.list_cache}</span> / <span class="new">¥${m.price_cache}</span></td>
         <td><span class="old">¥${m.list_out}</span> / <span class="new">¥${m.price_out}</span></td></tr>`).join('')}
@@ -103,7 +104,16 @@ function render(){
   }).join('');
 }
 function pick(i){cur=i;render();window.scrollTo({top:260,behavior:'smooth'});}
-fetch('/api/pricing').then(r=>r.json()).then(d=>{G=d.groups||[];render();}).catch(e=>{
+Promise.all([fetch('/api/pricing').then(r=>{if(!r.ok)throw Error('HTTP '+r.status);return r.json();}),fetch('/api/overview').then(r=>{if(!r.ok)throw Error('HTTP '+r.status);return r.json();})]).then(([d,ov])=>{
+  G=d.groups||[];
+  if(ov.production){
+    liveModels=new Set((ov.models||[]).map(m=>m.id));
+    document.getElementById('pricingNotice').textContent='以下为分组价格参考；标注“当前可用”的模型可通过已配置的上游调用，完整清单请使用登录后的 API Key 查询。';
+    document.getElementById('priceTag').textContent='按量计费 · 以当前可用模型为准';
+    if(liveModels.size) document.getElementById('pricingNotice').textContent='以下列出当前可调用的模型与实时价目。完整调用清单请使用登录后的 API Key 查询。';
+  }
+  render();
+}).catch(e=>{
   document.getElementById('panels').innerHTML='<div class="panel">价格数据加载失败：'+esc(e)+'</div>';
 });
 </script>

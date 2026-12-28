@@ -85,6 +85,8 @@ RATE_LIMITS = {
     "/api/auth/login":    (int(os.environ.get("RL_LOGIN", "10")), 300),
     "/api/auth/forgot":   (int(os.environ.get("RL_FORGOT", "3")), 300),
     "/api/auth/reset":    (int(os.environ.get("RL_RESET", "5")), 300),
+    "/api/auth/verify":   (int(os.environ.get("RL_VERIFY", "10")), 300),
+    "/api/auth/resend-verification": (int(os.environ.get("RL_RESEND", "3")), 300),
 }
 _RATE_BUCKETS = {}   # key=(path, ip) -> list[timestamp]
 # 说明（2026-12-18 辉哥方向更正）：已撤销"亏损模型发布阻断 / 毛利率目标 / 亏损引流门槛"。
@@ -113,7 +115,7 @@ def money(x):
 ALL_TABLES = ["users", "sessions", "api_keys", "usage", "tickets", "reset_codes",
               "sysmeta", "groups", "models", "plans", "orders", "invoices",
               "sub_invites", "ticket_messages", "commissions", "payouts",
-              "redeem_codes", "redeem_logs", "checkins",
+              "redeem_codes", "redeem_logs", "checkins", "email_verifications",
               "inbox", "captchas", "notify_prefs",
               "channel_routes", "upstreams", "key_pools",
               "receivables", "credit_grants", "rmb_wallet", "ops_records", "reservations", "verify_audits"]
@@ -291,6 +293,7 @@ PRICING_GROUPS = [
 ]
 
 PORT_GUESS = int(os.environ.get("PORT") or "8765")
+ON_CLOUD = False   # 模块级默认；__main__ 启动时按 RENDER/IS_RENDER 覆盖
 
 # ---------------------------------------------------------------- 分组 / 模型种子
 # pct = 本站价 ÷ 官方标价（0.5 即「标价 5 折」）
@@ -441,6 +444,10 @@ SCHEMA = [
     """CREATE TABLE IF NOT EXISTS reset_codes (
          email TEXT NOT NULL, code TEXT NOT NULL, expires REAL NOT NULL,
          used INTEGER NOT NULL DEFAULT 0)""",
+    """CREATE TABLE IF NOT EXISTS email_verifications (
+         email TEXT NOT NULL, code TEXT NOT NULL, expires REAL NOT NULL,
+         used INTEGER NOT NULL DEFAULT 0, attempts INTEGER NOT NULL DEFAULT 0,
+         created REAL NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS sysmeta (k TEXT PRIMARY KEY, v TEXT)""",
     """CREATE TABLE IF NOT EXISTS groups (
          id TEXT PRIMARY KEY, name TEXT NOT NULL, pct REAL NOT NULL,
@@ -2201,6 +2208,35 @@ def pay_commission(uid, oid, pay, now):
     return amt
 
 
+VERIFY_CODE_TTL = 24 * 3600          # 邮箱验证码有效期
+VERIFY_MAX_ATTEMPTS = 5              # 单个验证码最大尝试次数
+
+
+def create_email_verification(email, now=None):
+    """为邮箱创建新的验证码（先清旧码，防堆积）。返回 6 位数字码。"""
+    now = now or now_ts()
+    code = "%06d" % (uuid.uuid4().int % 1000000)
+    DB.execute("DELETE FROM email_verifications WHERE email=?", (email,))
+    DB.execute("""INSERT INTO email_verifications(email,code,expires,used,attempts,created)
+                  VALUES(?,?,?,0,0,?)""", (email, code, now + VERIFY_CODE_TTL, now))
+    return code
+
+
+def send_verification_mail(email, code, link=""):
+    """发送邮箱验证邮件（验证码 + 一键验证链接）。返回 (ok, msg)。"""
+    body = (
+        "欢迎注册模型网关！\n\n"
+        "你的邮箱验证码：%s\n"
+        "有效期 24 小时；请勿转发给他人。\n\n"
+    ) % code
+    if link:
+        body += "也可以直接点击链接完成验证：\n%s\n\n" % link
+    body += "验证后即可使用签到、兑换等功能；充值到账后即可调用全部可用模型。\n\n—— 模型网关"
+    if not mailer or not mailer.enabled():
+        return False, "未配置邮箱授权码"
+    return mailer.send_text(email, "【模型网关】邮箱验证", body)
+
+
 def _order_params(product, amount):
     """解析商品参数，返回 (kind, name, pay, credit, days, daily)。"""
     if product == "wallet":
@@ -2468,6 +2504,7 @@ def overview_payload(uid):
         "sub": ({"parent_email": payer.get("email"),
                  "spend_cap": u.get("spend_cap"), "spent": mspent} if sub else None),
         "is_sub": sub,
+        "email_verified": int(u.get("email_verified") or 0),
         "sub_enabled": bool(u.get("sub_enabled")),
         "total_calls": len(rows), "ok_calls": len(ok_rows),
         "total_cost": round(total_cost, 8),
@@ -2598,6 +2635,38 @@ class Handler(BaseHTTPRequestHandler):
                                         "production": PRODUCTION,
                                         "models": models_with_capability(models_all())})
 
+        # ---- 邮箱验证（公开：邮件链接与注册后表单共用）
+        if path == "/api/auth/verify":
+            if not rate_limit(self, path):
+                return send(self, 429, api_error("请求过于频繁，请稍后再试", "RATE_LIMITED"))
+            from urllib.parse import unquote as _unquote
+            email = _unquote(q.get("email", [""])[0]).strip().lower()
+            code = str(q.get("code", [""])[0]).strip()
+            with DB.transaction():
+                u = DB.one("SELECT id,status,email_verified FROM users WHERE email=?", (email,))
+                if not u:
+                    return send(self, 400, api_error("验证链接无效或已过期", "BAD_VERIFY"))
+                if u["status"] != "active":
+                    return send(self, 403, api_error("账号已被冻结", "FROZEN"))
+                if u["email_verified"]:
+                    DB.execute("DELETE FROM email_verifications WHERE email=?", (email,))
+                    return send(self, 200, {"ok": True, "already": True,
+                                            "notice": "该邮箱已完成验证，无需重复操作"})
+                row = DB.one("""SELECT code,expires,used,attempts FROM email_verifications
+                                WHERE email=? ORDER BY created DESC LIMIT 1""", (email,))
+                if not row or row["used"] or row["expires"] < now_ts():
+                    return send(self, 400, api_error("验证码无效或已过期，请在控制台重新获取", "BAD_VERIFY"))
+                if int(row.get("attempts") or 0) >= VERIFY_MAX_ATTEMPTS:
+                    DB.execute("UPDATE email_verifications SET used=1 WHERE email=?", (email,))
+                    return send(self, 400, api_error("尝试次数过多，验证码已作废，请重新获取", "TOO_MANY_ATTEMPTS"))
+                if row["code"] != code:
+                    DB.execute("UPDATE email_verifications SET attempts=COALESCE(attempts,0)+1 WHERE email=?", (email,))
+                    return send(self, 400, api_error("验证码不正确", "BAD_VERIFY"))
+                DB.execute("UPDATE email_verifications SET used=1 WHERE email=?", (email,))
+                DB.execute("UPDATE users SET email_verified=1 WHERE id=?", (u["id"],))
+            return send(self, 200, {"ok": True, "already": False,
+                                    "notice": "邮箱验证成功！签到、兑换等功能已可用。"})
+
         # 余额查询 API（API Key 鉴权，须放在登录守卫之前）
         if path in ("/v1/dashboard/billing/subscription", "/v1/dashboard/billing/usage",
                     "/api/usage/token/"):
@@ -2677,6 +2746,7 @@ class Handler(BaseHTTPRequestHandler):
                                              "balance": round((payer or {}).get("balance") or 0, 8),
                                              "deduct_order": user.get("deduct_order") or "benefits_first",
                                              "is_sub": bool(member),
+                                             "email_verified": int(user.get("email_verified") or 0),
                                              "parent_email": (payer or {}).get("email") if member else None}})
 
         # ---- P7 企业版 / 运营层通用记录
@@ -2971,7 +3041,8 @@ class Handler(BaseHTTPRequestHandler):
             streak = hist[0]["streak"] if (hist and hist[0]["date"] in (today, yday)) else 0
             return send(self, 200, {"checked_today": done, "streak": streak,
                                     "history": hist, "base": CHECKIN_BASE,
-                                    "week_bonus": CHECKIN_WEEK_BONUS, "is_sub": is_sub})
+                                    "week_bonus": CHECKIN_WEEK_BONUS, "is_sub": is_sub,
+                                    "email_verified": int(user.get("email_verified") or 0)})
 
         return send(self, 404, {"error": "not found"})
 
@@ -3017,14 +3088,14 @@ class Handler(BaseHTTPRequestHandler):
                 return send(self, 400, {"error": {"message": "邮箱格式不正确", "code": "BAD_EMAIL"}})
             if len(pw) < 6:
                 return send(self, 400, {"error": {"message": "密码至少 6 位", "code": "BAD_PASSWORD"}})
-            if pw != pw2:
+            if pw2 and pw != pw2:
                 return send(self, 400, {"error": {"message": "两次输入的密码不一致", "code": "PASSWORD_MISMATCH"}})
             invite_tok = str(body.get("invite") or "").strip()
             ref_code = str(body.get("ref") or "").strip().upper()
             username = str(body.get("username") or "").strip().lower()[:32]
             cap_tok = str(body.get("captcha_token") or "").strip()
-            # N6：生产模式强制有效验证码；原型模式兼容旧流程（无 token 放行）
-            if PRODUCTION or cap_tok.startswith("ok:"):
+            # 验证码改为可选：带 token 才校验（防滥用交给邮箱验证 + 接口限流）
+            if cap_tok.startswith("ok:"):
                 parts = cap_tok.split(":", 2)
                 cid = parts[1] if len(parts) >= 2 else ""
                 vtok = parts[2] if len(parts) >= 3 else ""
@@ -3080,15 +3151,36 @@ class Handler(BaseHTTPRequestHandler):
                            (token, uid, now))
                 if username:
                     DB.execute("UPDATE users SET username=? WHERE id=?", (username, uid))
-                welcome = ("你的账号已开通。邮箱验证后可获得可用额度；未验证前不会发放可用于付费调用的余额。"
-                           if PRODUCTION else
-                           "你的账号已开通，赠送 ¥88 体验金和 ¥8 新人体验券（演示，不连真实付费上游）。创建 API Key 即可开始调用。")
+                vcode = None
+                if not parent_id and PRODUCTION:
+                    vcode = create_email_verification(email)
+                    welcome = ("你的账号已开通。验证邮件已发送到你的邮箱（24 小时内有效），"
+                               "验证后即可使用签到、兑换等功能；充值到账后即可调用全部可用模型。")
+                else:
+                    welcome = ("你的账号已开通，赠送 ¥88 体验金和 ¥8 新人体验券（演示，不连真实付费上游）。"
+                               "创建 API Key 即可开始调用。")
                 DB.execute("""INSERT INTO inbox(id,user_id,kind,title,body,read,created)
                               VALUES(?,?,?,?,?,0,?)""",
                            ("in_" + uuid.uuid4().hex[:12], uid, "welcome", "欢迎使用模型网关", welcome, now))
+            mail_sent = False
+            if vcode:
+                host = self.headers.get("Host") or ""
+                from urllib.parse import quote as _urlquote
+                link = (("https://" if ON_CLOUD else "http://") + host
+                        + "/login?verify=" + vcode + "&email=" + _urlquote(email, safe=""))
+                mail_sent, _mmsg = send_verification_mail(email, vcode, link)
+                if not mail_sent:
+                    # 邮件没发出去就不留可用凭据（与找回密码同一 fail-closed 口径）
+                    with LOCK:
+                        DB.execute("DELETE FROM email_verifications WHERE email=?", (email,))
+            if not parent_id and PRODUCTION:
+                notice = ("注册成功！验证邮件已发送到你的邮箱（24 小时内有效），验证后即可使用签到、兑换等功能。"
+                          if mail_sent else
+                          "注册成功！但验证邮件发送失败，请登录后在「账户设置」重新发送。")
             return send(self, 200, {"ok": True, "token": token,
                 "user": {"id": uid, "email": email, "balance": 0.0 if parent_id else SIGNUP_BONUS,
-                         "is_sub": bool(parent_id)},
+                         "is_sub": bool(parent_id), "email_verified": 0},
+                "verify": None if parent_id else {"email": email, "sent": bool(mail_sent)},
                 "notice": notice})
 
         # ---------------- 登录（无需登录）
@@ -4054,12 +4146,39 @@ class Handler(BaseHTTPRequestHandler):
                            ("rl_" + uuid.uuid4().hex[:10], c["code"], uid, kind, val, now))
             return send(self, 200, {"ok": True, "kind": kind, "value": val, "notice": notice})
 
+        # ---- 重发邮箱验证邮件（登录后）
+        if path == "/api/auth/resend-verification":
+            if not rate_limit(self, path):
+                return send(self, 429, api_error("请求过于频繁，请稍后再试", "RATE_LIMITED"))
+            with LOCK:
+                u = DB.one("SELECT email, email_verified, status FROM users WHERE id=?", (uid,))
+                if not u or u["status"] != "active":
+                    return send(self, 403, api_error("账号不可用", "FROZEN"))
+                if u["email_verified"]:
+                    return send(self, 200, {"ok": True, "already": True,
+                                            "notice": "该邮箱已完成验证，无需重复发送"})
+                if is_sub:
+                    return send(self, 403, api_error("子账户由主账号统一管理，无需邮箱验证", "SUB_ACCOUNT"))
+                vcode = create_email_verification(u["email"])
+            host = self.headers.get("Host") or ""
+            from urllib.parse import quote as _urlquote
+            link = (("https://" if ON_CLOUD else "http://") + host
+                    + "/login?verify=" + vcode + "&email=" + _urlquote(u["email"], safe=""))
+            sent, mmsg = send_verification_mail(u["email"], vcode, link)
+            if not sent:
+                with LOCK:
+                    DB.execute("DELETE FROM email_verifications WHERE email=?", (u["email"],))
+                return send(self, 503, api_error("验证邮件发送失败：%s 请稍后再试或联系管理员" % mmsg, "MAIL_FAILED"))
+            return send(self, 200, {"ok": True, "notice": "验证邮件已发送，请查收（24 小时内有效）"})
+
         # ---- 每日签到
         if path == "/api/checkin":
             try:
                 ensure_not_sub(uid)
             except SubBlocked as e:
                 return send(self, 403, api_error(str(e), "SUB_ACCOUNT_FORBIDDEN"))
+            if PRODUCTION and not user.get("email_verified"):
+                return send(self, 403, api_error("请先完成邮箱验证后再签到（验证邮件可能被归入垃圾箱）", "EMAIL_NOT_VERIFIED"))
             today = cst_today()
             with LOCK:
                 if DB.one("SELECT id FROM checkins WHERE user_id=? AND date=?", (uid, today)):

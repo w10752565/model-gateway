@@ -61,6 +61,7 @@ def start_server(tmp, port, extra_env=None):
     shutil.copy(os.path.join(ROOT, "server.py"), os.path.join(tmp, "server.py"))
     if os.path.exists(os.path.join(ROOT, "mailer.py")):
         shutil.copy(os.path.join(ROOT, "mailer.py"), os.path.join(tmp, "mailer.py"))
+    shutil.copytree(os.path.join(ROOT, "web"), os.path.join(tmp, "web"))
     env = dict(os.environ)
     env.update({"PORT": str(port), "UPSTREAM_TIMEOUT": "2",
                 "ALLOW_MOCK_BILLING": "1", "ADMIN_TOKEN": "test-admin-token",
@@ -297,11 +298,12 @@ def main():
         pproc, plog = start_server(tprod, pport, {
             "PRODUCTION": "1", "ALLOW_MOCK_BILLING": "0",
             "UPSTREAM_REGISTRY": json.dumps(registry),
+            "STUB_UPSTREAM_KEY": "stub-key",
             "DATABASE_URL": "sqlite:///" + os.path.join(tprod, "prod.db"),
             "SIGNUP_BONUS": "0", "VOUCHER_BONUS": "0",
         })
         try:
-            # 生产注册强制验证码：challenge → 解析题目 → verify → register
+            # 生产注册：验证码可选（本用例带合法 token 验证仍被严格校验）
             st, ch = call(pport, "/api/registration-captcha/challenge", {})
             import re as _re
             _nums = _re.findall(r"\d+", ch["question"])
@@ -316,6 +318,8 @@ def main():
             st, pr = call(pport, "/api/reset", {}, token=pa["token"])
             check(st == 404 and pr["error"]["code"] == "DEMO_DISABLED", "生产关闭演示重置")
             st, pk = call(pport, "/api/key/create", {"name": "k"}, token=pa["token"])
+            check(st == 200 and bool(pk.get("key")), "生产可创建当前可用分组的 Key", (st, pk))
+            # 旧 Key 为 standard 组；即便组内有单元测试的虚拟上游，未部署的模型也不能调用。
             st, demo = call(pport, "/v1/chat/completions",
                             {"model": "deepseek-chat", "messages": [{"role": "user", "content": "hi"}]},
                             key=pk["key"])

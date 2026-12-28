@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""N6 验证码强制 + 四类接口限流 验收（隔离库 + 单元级，无生产）。"""
+"""N6 注册验证码（可选语义）+ 账号类接口限流 验收（隔离库 + 单元级，无生产）。
+
+2026-12-28 起注册验证码改为【可选】：注册不携带 captcha_token 一律放行
+（防滥用交给邮箱验证 + 接口限流）；一旦携带 token 则仍严格校验（重放/伪造/过期拒绝）。
+"""
 import os, sys, tempfile
 ROOT = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, ROOT)
@@ -36,9 +40,10 @@ def issue(S, answer="7"):
     return "ok:%s:%s" % (cid, vtok)
 
 def register_with(S, cap_tok, email="n@t.com"):
-    """复刻注册里的验证码校验逻辑（生产强制），返回 error code 或 None。"""
-    if S.PRODUCTION or cap_tok.startswith("ok:"):
-        parts = str(cap_tok or "").split(":", 2)
+    """复刻注册里的验证码校验逻辑（可选语义），返回 error code 或 None。"""
+    cap_tok = str(cap_tok or "").strip()
+    if cap_tok.startswith("ok:"):
+        parts = cap_tok.split(":", 2)
         cid = parts[1] if len(parts) >= 2 else ""
         vtok = parts[2] if len(parts) >= 3 else ""
         with S.DB.transaction():
@@ -53,12 +58,12 @@ def register_with(S, cap_tok, email="n@t.com"):
     return None
 
 def main():
-    print("=== N6 验证码强制 + 限流 验收 ===")
+    print("=== N6 注册验证码（可选语义）+ 限流 验收 ===")
     S = fresh()
 
-    # 1) 生产缺验证码 → 拒绝
-    check(register_with(S, "") == "CAPTCHA_INVALID", "生产注册缺验证码 → 拒绝")
-    # 2) 错误 token → 拒绝
+    # 1) 不带验证码 → 放行（注册防滥用已交给邮箱验证 + 限流）
+    check(register_with(S, "") is None, "注册不带验证码 → 放行")
+    # 2) 带 token 时仍严格校验：错误 token → 拒绝
     check(register_with(S, "ok:bad:token") == "CAPTCHA_INVALID", "错误验证码 → 拒绝")
     # 3) 合法 token → 通过
     tok = issue(S)
@@ -75,9 +80,11 @@ def main():
     with S.DB.transaction():
         S.DB.execute("UPDATE captchas SET expires=? WHERE id=?", (S.now_ts() - 1, old.split(":")[1]))
     check(register_with(S, old) == "CAPTCHA_INVALID", "过期验证码 → 拒绝")
+    # 7) 非法格式 token（非 ok: 前缀）→ 视为未携带，放行
+    check(register_with(S, "junk-token") is None, "非法格式 token → 忽略（不阻断注册）")
 
-    # 7) 四类接口限流
-    print("\n[限流] 四类账号接口")
+    # 8) 账号类接口限流
+    print("\n[限流] 账号类接口")
     S._RATE_BUCKETS.clear()
     h = FakeH()
     conf = S.RATE_LIMITS["/api/auth/register"]
@@ -87,7 +94,8 @@ def main():
     # 不同 IP 独立计数
     h2 = FakeH("10.0.0.2")
     check(S.rate_limit(h2, "/api/auth/register"), "不同 IP 独立计数")
-    for p in ("/api/auth/login", "/api/auth/forgot", "/api/auth/reset"):
+    for p in ("/api/auth/login", "/api/auth/forgot", "/api/auth/reset",
+              "/api/auth/verify", "/api/auth/resend-verification"):
         S._RATE_BUCKETS.clear()
         lim = S.RATE_LIMITS[p][0]
         n = sum(1 for _ in range(lim + 2) if S.rate_limit(h, p))
