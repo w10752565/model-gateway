@@ -17,6 +17,7 @@ venv/
 .blobs.json
 .new_sha
 .neon_session
+.render_hook
 mail_config.json
 _github_only_backup/
 *.log
